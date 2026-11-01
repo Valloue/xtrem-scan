@@ -1,0 +1,4 @@
+is_global = true
+
+# CA2254 : modèle de message de log non constant (interpolation) = erreur de build
+dotnet_diagnostic.CA2254.severity = error

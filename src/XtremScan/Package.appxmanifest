@@ -1,4 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!--
+  App NON empaquetée (WindowsPackageType=None, D-UNPACK) : ce manifeste sert à l'outillage MSIX du projet
+  (génération de resources.pri, logos). La distribution passe par l'installeur Inno, jamais par MSIX.
+  Version = version de l'app + ".0" (alignée par tools/setup/Test-VersionAlignment.ps1).
+-->
 <Package
   xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
   xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"

@@ -1,4 +1,8 @@
 <Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Réglages de build du journal (PDB embarqués, commit dans la version, CA2254 en erreur) : en tête. -->
+  <Import Project="..\Xtrem.Logging\build\Xtrem.Logging.props" />
+
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
     <TargetFramework>net8.0-windows10.0.19041.0</TargetFramework>
@@ -6,34 +10,63 @@
     <RootNamespace>XtremScan</RootNamespace>
     <AssemblyName>XtremScan</AssemblyName>
     <ApplicationManifest>app.manifest</ApplicationManifest>
-    <ApplicationIcon>Assets\XtremScan.ico</ApplicationIcon>
+
+    <!-- x64 seulement (D-PLAT) : sortie Debug = bin\x64\Debug\net8.0-windows10.0.19041.0\win-x64\XtremScan.exe (run.bat) -->
     <Platforms>x64</Platforms>
     <Platform>x64</Platform>
+    <PlatformTarget>x64</PlatformTarget>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+
+    <!-- WinUI 3 non empaqueté (D-UNPACK), Windows App SDK embarqué : installeur Inno, pas de MSIX -->
     <UseWinUI>true</UseWinUI>
     <WinUISDKReferences>false</WinUISDKReferences>
-    <EnableMsixTooling>true</EnableMsixTooling>
     <WindowsPackageType>None</WindowsPackageType>
     <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
+    <!-- true : l'outillage MSIX du projet unique génère resources.pri (XAML, styles) à partir de
+         Package.appxmanifest même en mode non empaqueté. Voir docs/files/App.md. -->
+    <EnableMsixTooling>true</EnableMsixTooling>
+
+    <!-- Jamais de trimming (D-PUB-NOTRIM) : réflexion JSON, DI, WinRT -->
+    <PublishTrimmed>false</PublishTrimmed>
+
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
+    <!-- preview : propriétés partielles [ObservableProperty] (CommunityToolkit.Mvvm 8.4) -->
+    <LangVersion>preview</LangVersion>
+
+    <!-- Version de l'app (D-VERSION) : AssemblyVersion et FileVersion en découlent (x.y.z.0). -->
     <Version>0.11.5</Version>
-    <AssemblyVersion>0.11.5.0</AssemblyVersion>
-    <FileVersion>0.11.5.0</FileVersion>
-    <PublishTrimmed>false</PublishTrimmed>
-    <LangVersion>latest</LangVersion>
+    <!-- Modèle Commun seulement : le jeton n'est pas un numéro valide, ce repli permet la restauration NuGet. Inactif dans une app (Version = n.n.n). -->
+    <Version Condition="!$([System.Text.RegularExpressions.Regex]::IsMatch('$(Version)', '^[0-9]+[.][0-9]+[.][0-9]+$'))">0.0.0</Version>
+    <Product>Xtrem Scan</Product>
+    <AssemblyTitle>Xtrem Scan</AssemblyTitle>
+    <Authors>Valloue</Authors>
+    <Company>Valloue</Company>
+    <Description>Xtrem Scan — suite Xtrem</Description>
+  </PropertyGroup>
+
+  <!-- Icône de l'exe : seulement si elle est présente (icône de l'app : Assets\XtremScan.ico). -->
+  <PropertyGroup Condition="Exists('Assets\XtremScan.ico')">
+    <ApplicationIcon>Assets\XtremScan.ico</ApplicationIcon>
   </PropertyGroup>
 
   <ItemGroup>
+    <PackageReference Include="Microsoft.WindowsAppSDK" Version="2.3.1" />
+    <PackageReference Include="Microsoft.Windows.SDK.BuildTools" Version="10.0.28000.2270" />
     <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.2" />
     <PackageReference Include="Microsoft.Extensions.DependencyInjection" Version="8.0.1" />
     <PackageReference Include="Microsoft.Extensions.Logging" Version="8.0.1" />
-    <PackageReference Include="Microsoft.Windows.SDK.BuildTools" Version="10.0.26100.6584" />
-    <PackageReference Include="Microsoft.WindowsAppSDK" Version="1.8.260921001" />
-    <PackageReference Include="Serilog" Version="4.2.0" />
     <PackageReference Include="Serilog.Extensions.Logging" Version="8.0.0" />
+    <!-- Ancien journal configuré à la main (App.xaml.cs) : retiré au lot D3 de la grosse mise à jour (Q6). -->
+    <PackageReference Include="Serilog" Version="4.2.0" />
     <PackageReference Include="Serilog.Sinks.File" Version="6.0.0" />
+    <!-- OCR local (D-SCAN-OCR) -->
     <PackageReference Include="Tesseract" Version="5.2.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Module commun de journalisation (copie identique à Commun, jamais modifiée ici) -->
+    <ProjectReference Include="..\Xtrem.Logging\Xtrem.Logging.csproj" />
   </ItemGroup>
 
   <ItemGroup>
@@ -42,9 +75,14 @@
 
   <ItemGroup>
     <Manifest Include="$(ApplicationManifest)" />
-    <Content Include="Assets\XtremScan.ico">
+    <!-- Assets (icône, logos) : à côté de l'exe en Debug ET dans la publication (Setup) -->
+    <None Remove="Assets\**" />
+    <Content Remove="Assets\**" />
+    <Content Include="Assets\**">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
     </Content>
+    <!-- Données OCR livrées avec l'app (français + orientation) -->
     <Content Include="tessdata\fra.traineddata">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
@@ -52,4 +90,8 @@
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
   </ItemGroup>
+
+  <!-- Métadonnées de build (arbre modifié, date UTC) lues par le journal : en fin. -->
+  <Import Project="..\Xtrem.Logging\build\Xtrem.Logging.targets" />
+
 </Project>

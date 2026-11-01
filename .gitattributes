@@ -1,0 +1,14 @@
+# .gitattributes d'une app de la suite Xtrem (modele copie depuis Commun).
+# Scripts Windows toujours en CRLF dans l'arbre de travail : un .bat en LF ne trouve plus ses etiquettes
+# (call :label), et cmd relit un .bat par decalage d'octets (rule run-bat.md). Controle : tools\setup\Test-ScriptEncoding.ps1.
+*.bat  text eol=crlf
+*.cmd  text eol=crlf
+*.ps1  text eol=crlf
+*.iss  text eol=crlf
+
+# Binaires : jamais de conversion de fin de ligne.
+*.ico  binary
+*.png  binary
+*.jpg  binary
+*.exe  binary
+*.dll  binary

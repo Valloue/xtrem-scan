@@ -1,0 +1,32 @@
+<Project>
+  <!--
+    Réglages de build que toute app doit avoir pour une journalisation exploitable.
+    À importer dans le .csproj de l'app, AVANT le reste :
+      <Import Project="..\Xtrem.Logging\build\Xtrem.Logging.props" />
+    (adapter le chemin relatif)
+  -->
+  <PropertyGroup>
+    <!-- Le commit (+sha) apparaît dans la version informationnelle -->
+    <IncludeSourceRevisionInInformationalVersion>true</IncludeSourceRevisionInInformationalVersion>
+    <Deterministic>true</Deterministic>
+    <!-- Fichier:ligne dans les stack traces de l'exe installé -->
+    <DebugType>embedded</DebugType>
+    <!-- Chemins sources normalisés (/_/) en Release -->
+    <ContinuousIntegrationBuild Condition="'$(Configuration)' == 'Release'">true</ContinuousIntegrationBuild>
+    <!-- CA2254 : le modèle de log doit être une constante, jamais une chaîne interpolée -->
+    <EnableNETAnalyzers>true</EnableNETAnalyzers>
+    <!-- Paquets NuGet : versions verrouillées (packages.lock.json, à suivre dans git), fichier imposé en Release
+         (le Setup est compilé avec exactement les versions verrouillées), audit de TOUTES les dépendances
+         (transitives comprises) ; une faille haute ou critique (NU1903, NU1904) casse le build. -->
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+    <RestoreLockedMode Condition="'$(Configuration)' == 'Release'">true</RestoreLockedMode>
+    <NuGetAudit>true</NuGetAudit>
+    <NuGetAuditMode>all</NuGetAuditMode>
+    <NuGetAuditLevel>low</NuGetAuditLevel>
+    <WarningsAsErrors>$(WarningsAsErrors);NU1903;NU1904</WarningsAsErrors>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <GlobalAnalyzerConfigFiles Include="$(MSBuildThisFileDirectory)Xtrem.Logging.globalconfig" />
+  </ItemGroup>
+</Project>

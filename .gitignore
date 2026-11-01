@@ -60,3 +60,28 @@ desktop.ini
 # Nextcloud / sync noise
 .~lock.*
 *.tmp
+
+# --- Ajouts du modele Commun (grosse mise a jour, lot D2, 2026-11-01) : aucune ligne retiree ---
+# Module de journal : son dossier build/ (props, targets, globalconfig) doit rester suivi malgre "[Bb]uild/" ci-dessus.
+!src/Xtrem.Logging/build/
+TestResults/
+web/downloads/files/
+*.appxbundle
+/logs/
+*.clef
+*.p12
+*.snk
+*.key
+*.part
+.sync_*.db*
+.owncloudsync.log
+# Fichiers qui ne font pas partie de l'app (restent locaux, jamais dans le depot).
+/.claude
+/.vscode
+/docs
+/tests
+/tools
+/web
+/equipe
+CLAUDE.md
+Nouvelle-App.bat

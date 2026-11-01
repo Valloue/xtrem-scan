@@ -1,0 +1,40 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Module de journalisation commun de la suite Xtrem. À copier tel quel dans l'app. -->
+  <PropertyGroup>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <RootNamespace>Xtrem.Logging</RootNamespace>
+    <AssemblyName>Xtrem.Logging</AssemblyName>
+    <!-- Version PROPRE au module (écrite sur la ligne de démarrage) : à garder égale à XtremLog.ModuleVersion. -->
+    <Version>1.4.0</Version>
+    <Deterministic>true</Deterministic>
+    <!-- Paquets : mêmes règles que les apps (build/Xtrem.Logging.props) : versions verrouillées, audit complet.
+         RuntimeIdentifiers : le Setup publie l'app en win-x64, qui restaure aussi le module pour ce RID ; sans cette
+         ligne, le verrou écrit par un build Debug (sans RID) serait refusé en Release (NU1004). -->
+    <RuntimeIdentifiers>win-x64</RuntimeIdentifiers>
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+    <RestoreLockedMode Condition="'$(Configuration)' == 'Release'">true</RestoreLockedMode>
+    <NuGetAudit>true</NuGetAudit>
+    <NuGetAuditMode>all</NuGetAuditMode>
+    <NuGetAuditLevel>low</NuGetAuditLevel>
+    <WarningsAsErrors>$(WarningsAsErrors);NU1903;NU1904</WarningsAsErrors>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- Le harnais de Commun teste l'envoi de télémétrie sans réseau réel. -->
+    <InternalsVisibleTo Include="XtremLogHarness" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Serilog" Version="4.2.0" />
+    <PackageReference Include="Serilog.Expressions" Version="5.0.0" />
+    <PackageReference Include="Serilog.Sinks.File" Version="6.0.0" />
+    <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="8.0.1" />
+    <PackageReference Include="System.Management" Version="8.0.0" />
+    <PackageReference Include="System.Diagnostics.EventLog" Version="8.0.1" />
+  </ItemGroup>
+
+</Project>
