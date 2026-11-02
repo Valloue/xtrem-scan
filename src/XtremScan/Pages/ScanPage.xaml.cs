@@ -32,6 +32,8 @@ public sealed partial class ScanPage : Page
     private DragMode _mode;
     private double _displayScale = 1;
     private bool _wheelDrag;
+    private uint _wheelPointerId;
+    private uint _stagePointerId;
     private double _wheelStartX;
     private double _wheelStartAngle;
     private bool _panView;
@@ -59,6 +61,7 @@ public sealed partial class ScanPage : Page
         ViewModel = App.Services.GetRequiredService<ScanViewModel>();
         InitializeComponent();
         Log.Evt(LogEvents.Navigate, LogCategories.Ui, "init").Debug("ScanPage initialisée");
+        Unloaded += (_, _) => CloseOpenGestures();
         ViewModel.PropertyChanged += (_, args) =>
         {
             if (args.PropertyName is nameof(ScanViewModel.SelectedDpi) or nameof(ScanViewModel.ResolutionChoices))
@@ -332,20 +335,30 @@ public sealed partial class ScanPage : Page
 
     private void Wheel_PointerPressed(object sender, PointerRoutedEventArgs e)
     {
-        if (ViewModel.SelectedPage is null || ViewModel.IsBusy)
+        // Un seul geste à la fois : un second contact (deux doigts, stylet + doigt) pendant le geste est ignoré,
+        // sans rouvrir le geste du brouillon (revue n° 14, D-1).
+        if (_wheelDrag || ViewModel.SelectedPage is null || ViewModel.IsBusy)
+        {
+            return;
+        }
+
+        // Sans capture, le relâchement hors de la roue n'arriverait jamais ici : aucun geste n'est ouvert.
+        if (!AngleWheel.CapturePointer(e.Pointer))
         {
             return;
         }
 
         _wheelDrag = true;
+        _wheelPointerId = e.Pointer.PointerId;
         _wheelStartX = e.GetCurrentPoint(AngleWheel).Position.X;
         _wheelStartAngle = ViewModel.RotationDegrees;
-        AngleWheel.CapturePointer(e.Pointer);
+        // Brouillon écrit une fois, au relâchement (pas à chaque mouvement de la roue).
+        ViewModel.BeginDraftGesture(DraftGesture.Wheel);
     }
 
     private void Wheel_PointerMoved(object sender, PointerRoutedEventArgs e)
     {
-        if (!_wheelDrag)
+        if (!_wheelDrag || e.Pointer.PointerId != _wheelPointerId)
         {
             return;
         }
@@ -356,18 +369,40 @@ public sealed partial class ScanPage : Page
 
     private void Wheel_PointerReleased(object sender, PointerRoutedEventArgs e)
     {
-        if (!_wheelDrag)
+        // Seul le contact qui a ouvert le geste le ferme (relâchement, annulation ou perte de sa capture).
+        if (!_wheelDrag || e.Pointer.PointerId != _wheelPointerId)
         {
             return;
         }
 
         _wheelDrag = false;
-        AngleWheel.ReleasePointerCapture(e.Pointer);
-        // Une ligne par geste de roue, au relâchement ou à la perte de la capture (Alt+Tab),
-        // jamais une par mouvement de souris. _wheelDrag déjà à false : pas de seconde ligne.
-        Log.Evt(LogEvents.PageEdit, LogCategories.Usage, "angle").Information(
-            "Angle image {Degrees}°, format inchangé",
-            ViewModel.RotationDegrees.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture));
+        try
+        {
+            AngleWheel.ReleasePointerCapture(e.Pointer);
+            // Une ligne par geste de roue, au relâchement ou à la perte de la capture (Alt+Tab),
+            // jamais une par mouvement de souris. _wheelDrag déjà à false : pas de seconde ligne.
+            Log.Evt(LogEvents.PageEdit, LogCategories.Usage, "angle").Information(
+                "Angle image {Degrees}°, format inchangé",
+                ViewModel.RotationDegrees.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture));
+        }
+        finally
+        {
+            // Fermé quoi qu'il arrive : un geste resté ouvert retarderait toutes les écritures du brouillon.
+            ViewModel.EndDraftGesture(DraftGesture.Wheel);
+        }
+    }
+
+    /// <summary>
+    /// Page quittée pendant un geste (navigation, fermeture) : les gestes de la page sont fermés, le brouillon écrit
+    /// s'il attendait. Sans effet si aucun geste n'est ouvert.
+    /// </summary>
+    private void CloseOpenGestures()
+    {
+        _wheelDrag = false;
+        _mode = DragMode.None;
+        ViewModel.EndDraftGesture(DraftGesture.Wheel);
+        ViewModel.EndDraftGesture(DraftGesture.ImageDrag);
+        ViewModel.EndPageReorder();
     }
 
     private void DrawWheel()
@@ -517,6 +552,8 @@ public sealed partial class ScanPage : Page
     {
         _dragPage = e.Items.Count > 0 ? e.Items[0] as DocumentPage : null;
         _dragFrom = _dragPage is null ? -1 : ViewModel.Pages.IndexOf(_dragPage);
+        // La liste retire puis réinsère la page : l'état intermédiaire n'est jamais écrit, le brouillon l'est au lâcher.
+        ViewModel.BeginPageReorder();
     }
 
     /// <summary>
@@ -525,6 +562,7 @@ public sealed partial class ScanPage : Page
     /// </summary>
     private void PageList_DragItemsCompleted(ListViewBase sender, DragItemsCompletedEventArgs args)
     {
+        ViewModel.EndPageReorder();
         var page = _dragPage;
         var from = _dragFrom;
         _dragPage = null;
@@ -648,15 +686,29 @@ public sealed partial class ScanPage : Page
             return;
         }
 
-        Stage.CapturePointer(e.Pointer);
+        // Un seul glisser à la fois : un second contact pendant le geste est ignoré (comme la roue, revue n° 14, D-1).
+        if (_mode == DragMode.Move)
+        {
+            return;
+        }
+
+        // Sans capture, le relâchement hors de la zone n'arriverait jamais ici : aucun geste n'est ouvert.
+        if (!Stage.CapturePointer(e.Pointer))
+        {
+            return;
+        }
+
         _mode = DragMode.Move;
+        _stagePointerId = e.Pointer.PointerId;
         _viewX = point.X;
         _viewY = point.Y;
+        // Brouillon écrit une fois, au relâchement (pas à chaque mouvement de l'image).
+        ViewModel.BeginDraftGesture(DraftGesture.ImageDrag);
     }
 
     private void Stage_PointerMoved(object sender, PointerRoutedEventArgs e)
     {
-        if (_mode == DragMode.None || ViewModel.SelectedPage is null)
+        if (_mode == DragMode.None || e.Pointer.PointerId != _stagePointerId || ViewModel.SelectedPage is null)
         {
             return;
         }
@@ -684,16 +736,30 @@ public sealed partial class ScanPage : Page
 
     private void Stage_PointerReleased(object sender, PointerRoutedEventArgs e)
     {
-        var page = _mode == DragMode.Move ? ViewModel.SelectedPage : null;
-        _mode = DragMode.None;
-        Stage.ReleasePointerCapture(e.Pointer);
-        if (page is not null)
+        // Seul le contact qui a ouvert le glisser le ferme (relâchement, annulation ou perte de sa capture).
+        if (_mode != DragMode.Move || e.Pointer.PointerId != _stagePointerId)
         {
-            // Une ligne par geste (au relâchement), jamais une par mouvement de souris.
-            Log.Evt(LogEvents.PageEdit, LogCategories.Usage, "deplacement").Debug(
-                "Image déplacée sur la page, décalage {OffsetX} x {OffsetY}",
-                page.ImageOffsetX.ToString("0.000", System.Globalization.CultureInfo.InvariantCulture),
-                page.ImageOffsetY.ToString("0.000", System.Globalization.CultureInfo.InvariantCulture));
+            return;
+        }
+
+        var page = ViewModel.SelectedPage;
+        _mode = DragMode.None;
+        try
+        {
+            Stage.ReleasePointerCapture(e.Pointer);
+            if (page is not null)
+            {
+                // Une ligne par geste (au relâchement), jamais une par mouvement de souris.
+                Log.Evt(LogEvents.PageEdit, LogCategories.Usage, "deplacement").Debug(
+                    "Image déplacée sur la page, décalage {OffsetX} x {OffsetY}",
+                    page.ImageOffsetX.ToString("0.000", System.Globalization.CultureInfo.InvariantCulture),
+                    page.ImageOffsetY.ToString("0.000", System.Globalization.CultureInfo.InvariantCulture));
+            }
+        }
+        finally
+        {
+            // Une seule fermeture du geste (_mode déjà à None), quoi qu'il arrive.
+            ViewModel.EndDraftGesture(DraftGesture.ImageDrag);
         }
     }
 

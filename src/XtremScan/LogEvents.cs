@@ -15,6 +15,7 @@ internal static class LogEvents
     public const string AppStart = "SCAN-APP-001";        // fenêtre principale affichée
     public const string AppClose = "SCAN-APP-002";        // fermeture demandée
     public const string ShutdownHook = "SCAN-APP-003";    // accroche « fin de session Windows » indisponible
+    public const string DataMigration = "SCAN-APP-004";   // copie unique des anciennes données (%LOCALAPPDATA%\XtremScan, gabarit grosse-maj)
     public const string Navigate = "SCAN-NAV-001";
     public const string SettingChanged = "SCAN-SET-001";
     public const string SettingsLoad = "SCAN-SET-002";

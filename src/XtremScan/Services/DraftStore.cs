@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Xtrem.Logging;
+using XtremScan.Scanning;
 using XtremScan.Services;
 
 namespace XtremScan.Services;
@@ -56,8 +57,13 @@ public static class DraftStore
 {
     private static string FilePath => Path.Combine(AppPaths.Document, "session.json");
 
-    public static IReadOnlyList<DraftPage> Load()
+    /// <summary>
+    /// Relit le brouillon. <paramref name="corrected"/> est vrai si une valeur hors limites a été remplacée : l'appelant
+    /// réécrit alors le brouillon une fois (revue n° 15, R-1), sinon le même WARN `corrige` revient à chaque lancement.
+    /// </summary>
+    public static IReadOnlyList<DraftPage> Load(out bool corrected)
     {
+        corrected = false;
         try
         {
             if (!File.Exists(FilePath))
@@ -68,6 +74,16 @@ public static class DraftStore
 
             var pages = JsonSerializer.Deserialize<List<DraftPage>>(File.ReadAllText(FilePath)) ?? [];
             var kept = pages.Where(page => !string.IsNullOrWhiteSpace(page.File) && File.Exists(Path.Combine(AppPaths.Document, page.File))).ToList();
+            var fields = new SortedSet<string>(StringComparer.Ordinal);
+            var fixedPages = kept.Count(page => Sanitize(page, fields));
+            if (fixedPages > 0)
+            {
+                // Noms des champs seulement, jamais les valeurs (une valeur absurde peut faire des centaines de chiffres).
+                AppLog.For(nameof(DraftStore)).Evt(LogEvents.Draft, LogCategories.Document, "corrige").Warning(
+                    "Brouillon : valeurs hors limites remplacées sur {Pages} page(s) ({Fields})", fixedPages, string.Join(", ", fields));
+                corrected = true;
+            }
+
             AppLog.For(nameof(DraftStore)).Evt(LogEvents.Draft, LogCategories.Document, "charge").Information("Brouillon chargé : {Count} page(s) sur {Total}", kept.Count, pages.Count);
             return kept;
         }
@@ -75,6 +91,166 @@ public static class DraftStore
         {
             AppLog.For(nameof(DraftStore)).Evt(LogEvents.Draft, LogCategories.Document, "illisible").Warning(exception, "Brouillon illisible");
             return [];
+        }
+    }
+
+    /// <summary>
+    /// Ramène dans des limites sûres les valeurs d'une page relue (fichier modifié à la main, abîmé, ancienne version).
+    /// Les valeurs déjà valides ne bougent pas, et les « 0 » des anciens brouillons (recadrage, cadre, zoom absents)
+    /// restent traités par <c>ScanViewModel.LoadDraft</c> comme avant. Vrai si une valeur a été remplacée.
+    /// </summary>
+    internal static bool Sanitize(DraftPage page, ISet<string> fields) =>
+        Sanitize(page, fields, TryReadHeader(page.File));
+
+    /// <summary>
+    /// Même contrôle, avec l'en-tête du JPEG déjà lu (<paramref name="header"/>, null s'il est illisible) : tests sans disque.
+    /// </summary>
+    internal static bool Sanitize(DraftPage page, ISet<string> fields, JpegPicture? header)
+    {
+        var changed = false;
+
+        void Mark(string name)
+        {
+            fields.Add(name);
+            changed = true;
+        }
+
+        // Taille : celle de l'en-tête du JPEG fait foi (lue sans décoder, comme à l'ajout d'une page). Une taille fausse
+        // (« 2 000 000 000 ») ferait passer un recadrage qui sort de l'image réelle (revue n° 14, R-3). En-tête illisible :
+        // la taille du brouillon reste, LoadDraft garde au moins 1 pixel.
+        if (header is not null && header.Width > 0 && header.Height > 0
+            && (page.PixelWidth != header.Width || page.PixelHeight != header.Height))
+        {
+            page.PixelWidth = header.Width;
+            page.PixelHeight = header.Height;
+            Mark("Pixels");
+        }
+
+        if (page.DpiX <= 0 || page.DpiY <= 0)
+        {
+            // Dpi de l'en-tête du JPEG, sinon 72 (même repli que ScanExporter).
+            var picture = header;
+            if (page.DpiX <= 0)
+            {
+                page.DpiX = picture?.DpiX is > 0 ? picture.DpiX.Value : 72;
+            }
+
+            if (page.DpiY <= 0)
+            {
+                page.DpiY = picture?.DpiY is > 0 ? picture.DpiY.Value : 72;
+            }
+
+            Mark("Dpi");
+        }
+
+        // Recadrage : 0 en largeur ou hauteur = image entière (ancien brouillon) ; sinon il doit tenir dans l'image.
+        var width = Math.Max(1, page.PixelWidth);
+        var height = Math.Max(1, page.PixelHeight);
+        if (page.CropWidth != 0 || page.CropHeight != 0 || page.CropX != 0 || page.CropY != 0)
+        {
+            var cropOk = page.CropX >= 0 && page.CropY >= 0 && page.CropWidth >= 1 && page.CropHeight >= 1
+                && (long)page.CropX + page.CropWidth <= width && (long)page.CropY + page.CropHeight <= height;
+            if (!cropOk)
+            {
+                page.CropX = 0;
+                page.CropY = 0;
+                page.CropWidth = width;
+                page.CropHeight = height;
+                Mark("Crop");
+            }
+        }
+
+        if (page.QuarterTurns is < 0 or > 3)
+        {
+            page.QuarterTurns &= 3;
+            Mark("QuarterTurns");
+        }
+
+        if (page.FrameTurns is < 0 or > 3)
+        {
+            page.FrameTurns &= 3;
+            Mark("FrameTurns");
+        }
+
+        // Inclinaison : un angle hors d'un tour est ramené au même angle modulo 360° (rotation identique).
+        if (!double.IsFinite(page.SkewDegrees))
+        {
+            page.SkewDegrees = 0;
+            Mark("SkewDegrees");
+        }
+        else if (Math.Abs(page.SkewDegrees) > 360)
+        {
+            page.SkewDegrees = Math.IEEERemainder(page.SkewDegrees, 360);
+            Mark("SkewDegrees");
+        }
+
+        // Zoom : même règle que le curseur (PageFrame.NormalizeZoom) ; 0 (ancien brouillon) reste « 100 % » dans LoadDraft.
+        if (!double.IsFinite(page.Zoom))
+        {
+            page.Zoom = 1;
+            Mark("Zoom");
+        }
+        else if (page.Zoom >= 0.05 && PageFrame.NormalizeZoom(page.Zoom) != page.Zoom)
+        {
+            page.Zoom = PageFrame.NormalizeZoom(page.Zoom);
+            Mark("Zoom");
+        }
+
+        // Cadre : 0 en largeur ou hauteur = cadre plein (ancien brouillon) ; sinon les mêmes bornes que SetFrame.
+        if (!double.IsFinite(page.FrameX) || !double.IsFinite(page.FrameY)
+            || !double.IsFinite(page.FrameWidth) || !double.IsFinite(page.FrameHeight))
+        {
+            page.FrameX = 0;
+            page.FrameY = 0;
+            page.FrameWidth = 1;
+            page.FrameHeight = 1;
+            Mark("Frame");
+        }
+        else if (page.FrameWidth > 0 && page.FrameHeight > 0)
+        {
+            var frame = PageFrame.Normalize(page.FrameX, page.FrameY, page.FrameWidth, page.FrameHeight);
+            if (frame.X != page.FrameX || frame.Y != page.FrameY || frame.Width != page.FrameWidth || frame.Height != page.FrameHeight)
+            {
+                page.FrameX = frame.X;
+                page.FrameY = frame.Y;
+                page.FrameWidth = frame.Width;
+                page.FrameHeight = frame.Height;
+                Mark("Frame");
+            }
+        }
+
+        // Décalage de l'image : mêmes bornes que DocumentPage.MoveImage (-2 à 2).
+        var offsetX = double.IsFinite(page.ImageOffsetX) ? Math.Clamp(page.ImageOffsetX, -2, 2) : 0;
+        var offsetY = double.IsFinite(page.ImageOffsetY) ? Math.Clamp(page.ImageOffsetY, -2, 2) : 0;
+        if (offsetX != page.ImageOffsetX || offsetY != page.ImageOffsetY)
+        {
+            page.ImageOffsetX = offsetX;
+            page.ImageOffsetY = offsetY;
+            Mark("ImageOffset");
+        }
+
+        // Ancre : non finie → recalculée au chargement (PinContentAnchor).
+        if (page.AnchorX is { } ax && !double.IsFinite(ax) || page.AnchorY is { } ay && !double.IsFinite(ay))
+        {
+            page.AnchorX = null;
+            page.AnchorY = null;
+            Mark("Anchor");
+        }
+
+        return changed;
+    }
+
+    private static JpegPicture? TryReadHeader(string file)
+    {
+        try
+        {
+            return JpegPicture.Read(Path.Combine(AppPaths.Document, file));
+        }
+        catch (Exception exception) when (exception is IOException or InvalidOperationException or UnauthorizedAccessException)
+        {
+            AppLog.For(nameof(DraftStore)).Evt(LogEvents.Draft, LogCategories.Document, "entete-illisible")
+                .Debug("Brouillon : en-tête JPEG d'une page illisible ({Type})", exception.GetType().Name);
+            return null;
         }
     }
 

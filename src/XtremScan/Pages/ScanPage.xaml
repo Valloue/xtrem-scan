@@ -132,6 +132,7 @@
                         PointerMoved="Stage_PointerMoved"
                         PointerReleased="Stage_PointerReleased"
                         PointerCanceled="Stage_PointerReleased"
+                        PointerCaptureLost="Stage_PointerReleased"
                         SizeChanged="Stage_SizeChanged">
                         <ScrollViewer
                             x:Name="PageView"

@@ -12,7 +12,7 @@ namespace Xtrem.Logging;
 public static class XtremLog
 {
     /// <summary>Numéro du module (écrit sur la ligne de démarrage). Garder égal à <c>&lt;Version&gt;</c> du csproj.</summary>
-    public const string ModuleVersion = "1.4.1";
+    public const string ModuleVersion = "1.4.3";
 
     /// <summary>Version du schéma du .clef. À incrémenter si un champ change de nom ou de sens.</summary>
     public const string FormatVersion = "2";
@@ -79,7 +79,7 @@ public static class XtremLog
             .MinimumLevel.ControlledBy(levelSwitch)
             .Enrich.FromLogContext()
             .Enrich.With(new ThreadIdEnricher())
-            .Enrich.With(new ExceptionDetailEnricher())
+            .Enrich.With(new ExceptionDetailEnricher(options.AppName))
             .Enrich.With(new FaultContextEnricher(trail, uptime))
             .Enrich.WithProperty("App", options.AppName)
             .Enrich.WithProperty("Version", build.Version)

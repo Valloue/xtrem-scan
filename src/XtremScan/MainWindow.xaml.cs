@@ -5,6 +5,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Xtrem.Logging;
 using XtremScan.Pages;
+using XtremScan.Services;
 
 namespace XtremScan;
 
@@ -30,6 +31,35 @@ public sealed partial class MainWindow : Window
         }
 
         AppWindow.Resize(new Windows.Graphics.SizeInt32(1180, 760));
+        ShowStartupNotices(App.Services.GetRequiredService<StartupNotices>());
+    }
+
+    /// <summary>
+    /// Copie des anciennes données en échec : bandeau d'avertissement discret (le WARN / ERROR est déjà au journal,
+    /// écrit par LegacyDataMigration). Une ligne DEBUG à l'affichage, sans chemin.
+    /// </summary>
+    private void ShowStartupNotices(StartupNotices notices)
+    {
+        if (!notices.LegacyDataFailed)
+        {
+            return;
+        }
+
+        LegacyDataBar.Visibility = Visibility.Visible;
+        LegacyDataBar.IsOpen = true;
+        _logger.LogEvt(LogLevel.Debug, LogEvents.DataMigration, LogCategories.Ui, "bandeau",
+            "Bandeau affiché : anciennes données non reprises, nouvel essai au prochain lancement");
+    }
+
+    private void LegacyDataBar_Closed(InfoBar sender, InfoBarClosedEventArgs args)
+    {
+        LegacyDataBar.Visibility = Visibility.Collapsed;
+        // Action de l'utilisateur (croix du bandeau) : une ligne INFO.
+        if (args.Reason == InfoBarCloseReason.CloseButton)
+        {
+            _logger.LogEvt(LogLevel.Information, LogEvents.DataMigration, LogCategories.Usage, "bandeau-ferme",
+                "Bandeau des anciennes données fermé par l'utilisateur");
+        }
     }
 
     private void Nav_Loaded(object sender, RoutedEventArgs e)

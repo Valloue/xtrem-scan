@@ -50,8 +50,13 @@ public partial class App : Application
         _host.Session.Open();
         UnhandledException += OnUnhandledException;
 
-        // 2. Services.
-        _services = ConfigureServices(_host);
+        // 2. Anciennes données (%LOCALAPPDATA%\XtremScan) copiées une fois vers %LOCALAPPDATA%\Xtrem\XtremScan,
+        //    avant la lecture des réglages et du brouillon (grosse mise à jour, lot D4). Échec → bandeau discret dans
+        //    MainWindow (réponse de l'utilisateur du 2026-11-02), nouvel essai au lancement suivant.
+        var notices = new StartupNotices(LegacyDataFailed: !LegacyDataMigration.Run(_host.Logger));
+
+        // 3. Services.
+        _services = ConfigureServices(_host, notices);
         Services = _services;
         _logger = _services.GetRequiredService<ILogger<App>>();
 
@@ -82,7 +87,7 @@ public partial class App : Application
         }
     }
 
-    private static ServiceProvider ConfigureServices(LoggingHost host)
+    private static ServiceProvider ConfigureServices(LoggingHost host, StartupNotices notices)
     {
         var services = new ServiceCollection();
 
@@ -95,12 +100,16 @@ public partial class App : Application
         });
         services.AddSingleton(host);
         services.AddSingleton(host.Build);
+        services.AddSingleton(notices);
 
         services.AddSingleton<ISettingsService, SettingsService>();
         services.AddSingleton<WiaScannerService>();
         services.AddSingleton<BrotherScanClient>();
         services.AddSingleton<ScannerAddressResolver>();
         services.AddSingleton<IScannerService, ScannerService>();
+        // Brouillon d'un geste encore en attente écrit à la fermeture : ScanViewModel s'inscrit dans DraftFlush.
+        // Enregistré par son type (pas de fabrique) : ValidateOnBuild contrôle ses dépendances.
+        services.AddSingleton<DraftFlush>();
         services.AddSingleton<ScanViewModel>();
         services.AddSingleton<AboutViewModel>();
 
@@ -153,6 +162,18 @@ public partial class App : Application
     {
         if (Interlocked.Exchange(ref _stopped, 1) == 1)
             return;
+
+        try
+        {
+            // Dernier état du brouillon (geste du curseur Zoom encore en attente, etc.) écrit avant de fermer le journal.
+            // DraftFlush ne crée aucun ViewModel : sans page Scanner ouverte, rien n'est inscrit, rien n'est écrit.
+            _services.GetService<DraftFlush>()?.Run();
+        }
+        catch (Exception ex)
+        {
+            _logger.LogEvt(LogLevel.Warning, ex, LogEvents.AppClose, LogCategories.App, "degrade",
+                "Arrêt du service {Service} en échec, fermeture poursuivie", "brouillon");
+        }
 
         try
         {

@@ -25,16 +25,24 @@ public partial class ScanViewModel : ObservableObject
     private bool _syncingZoom;
     private Microsoft.UI.Dispatching.DispatcherQueueTimer? _zoomLogTimer;
     private double _zoomPending = 1;
+    // Écritures du brouillon agrégées par geste (roue d'angle, glisser de l'image, curseur Zoom, « Page entière »,
+    // glisser d'une vignette) : une écriture et une ligne SCAN-DOC-005 au bout du geste, pas une par mouvement.
+    // Chaque geste est ouvert au plus une fois (DraftWriteGate) : une ouverture en double ne bloque jamais les écritures.
+    private readonly DraftWriteGate _draftGate = new();
+    // Pages au début du glisser d'une vignette : écrites telles quelles si l'app se ferme pendant le glisser.
+    private List<DocumentPage>? _reorderSnapshot;
     private int _progressEpoch;
     private int _dpiX;
     private int _dpiY;
 
-    public ScanViewModel(IScannerService scanner, ISettingsService settings, ILogger<ScanViewModel> logger)
+    public ScanViewModel(IScannerService scanner, ISettingsService settings, ILogger<ScanViewModel> logger, DraftFlush draftFlush)
     {
         _scanner = scanner;
         _settings = settings;
         _logger = logger;
-        Pages.CollectionChanged += (_, _) => PersistDraft();
+        // L'App écrit, à la fermeture, le brouillon d'un geste encore en attente, sans tenir ce ViewModel (DI validée au build).
+        draftFlush.Register(FlushDraft);
+        Pages.CollectionChanged += (_, _) => PersistOrDefer();
         LoadDraft();
     }
 
@@ -654,37 +662,64 @@ public partial class ScanViewModel : ObservableObject
             return;
         }
 
+        // Ici, seule la valeur venue du curseur Zoom passe (_syncingZoom écarte le changement de page et « Page entière »).
+        // Le geste s'ouvre avant le premier pas : le brouillon n'est écrit qu'une fois, à la fin du geste.
+        var timed = OpenZoomGesture();
         SelectedPage.Zoom = PageFrame.NormalizeZoom(value);
         SelectedPage.PinContentAnchor();
-        // Ici, seule la valeur venue du curseur Zoom passe (_syncingZoom écarte le changement de page et « Page entière »).
-        NoteZoomEdit(SelectedPage.Zoom);
+        _zoomPending = SelectedPage.Zoom;
+        if (!timed)
+        {
+            // Hors du fil de l'interface (jamais depuis le curseur) : pas de minuteur possible, une ligne tout de suite.
+            LogZoomEdit();
+        }
     }
 
     /// <summary>
-    /// Une ligne INFO par geste sur le curseur Zoom, 500 ms après le dernier pas, avec la valeur finale :
-    /// jamais une ligne par pas de 0,01.
+    /// Geste du curseur Zoom : il se ferme 500 ms après le dernier pas, avec une ligne INFO (valeur finale) et une seule
+    /// écriture du brouillon — jamais une ligne ni une écriture par pas de 0,01. Faux si aucun minuteur n'est possible.
     /// </summary>
-    private void NoteZoomEdit(double zoom)
+    private bool OpenZoomGesture()
     {
-        _zoomPending = zoom;
         if (_zoomLogTimer is null)
         {
             var queue = Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread();
             if (queue is null)
             {
-                // Hors du fil de l'interface (jamais depuis le curseur) : pas de minuteur possible, une ligne tout de suite.
-                LogZoomEdit();
-                return;
+                return false;
             }
 
             _zoomLogTimer = queue.CreateTimer();
             _zoomLogTimer.Interval = TimeSpan.FromMilliseconds(500);
             _zoomLogTimer.IsRepeating = false;
-            _zoomLogTimer.Tick += (_, _) => LogZoomEdit();
+            _zoomLogTimer.Tick += (_, _) => CloseZoomGesture();
         }
+
+        // Sans effet si le geste est déjà ouvert (pas après pas) : un seul geste jusqu'à la fermeture.
+        BeginDraftGesture(DraftGesture.ZoomSlider);
 
         _zoomLogTimer.Stop();
         _zoomLogTimer.Start();
+        return true;
+    }
+
+    private void CloseZoomGesture()
+    {
+        _zoomLogTimer?.Stop();
+        if (!_draftGate.IsOpen(DraftGesture.ZoomSlider))
+        {
+            return;
+        }
+
+        try
+        {
+            LogZoomEdit();
+        }
+        finally
+        {
+            // Fermé même si la ligne de journal échoue : un geste resté ouvert retarderait toutes les écritures.
+            EndDraftGesture(DraftGesture.ZoomSlider);
+        }
     }
 
     private void LogZoomEdit()
@@ -755,15 +790,25 @@ public partial class ScanViewModel : ObservableObject
             return;
         }
 
-        SelectedPage.SetFrame(0, 0, 1, 1);
-        SelectedPage.FrameTurns = 0;
-        SelectedPage.ImageOffsetX = 0;
-        SelectedPage.ImageOffsetY = 0;
-        SelectedPage.MoveImage(0, 0);
-        _syncingZoom = true;
-        Zoom = 1;
-        _syncingZoom = false;
-        SelectedPage.Zoom = 1;
+        // Plusieurs propriétés changent : une seule écriture du brouillon, à la fin.
+        BeginDraftGesture(DraftGesture.ResetCrop);
+        try
+        {
+            SelectedPage.SetFrame(0, 0, 1, 1);
+            SelectedPage.FrameTurns = 0;
+            SelectedPage.ImageOffsetX = 0;
+            SelectedPage.ImageOffsetY = 0;
+            SelectedPage.MoveImage(0, 0);
+            _syncingZoom = true;
+            Zoom = 1;
+            _syncingZoom = false;
+            SelectedPage.Zoom = 1;
+        }
+        finally
+        {
+            EndDraftGesture(DraftGesture.ResetCrop);
+        }
+
         Status = "Image replacée sur la page.";
         _logger.LogEvt(LogLevel.Information, LogEvents.PageEdit, LogCategories.Usage, "recadrage-zero",
             "Image replacée sur la page (cadre, zoom et décalage remis à zéro)");
@@ -1118,7 +1163,8 @@ public partial class ScanViewModel : ObservableObject
     private void LoadDraft()
     {
         _loadingDraft = true;
-        foreach (var draft in DraftStore.Load())
+        var drafts = DraftStore.Load(out var corrected);
+        foreach (var draft in drafts)
         {
             var path = Path.Combine(AppPaths.Document, draft.File);
             var page = new DocumentPage
@@ -1165,16 +1211,109 @@ public partial class ScanViewModel : ObservableObject
         }
 
         _loadingDraft = false;
+
+        // Valeurs corrigées au chargement : le brouillon corrigé est réécrit une fois, par le chemin d'écriture normal,
+        // pour que le WARN `corrige` ne revienne pas à chaque lancement (revue n° 15, R-1).
+        if (corrected)
+        {
+            try
+            {
+                PersistDraft();
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                // Pas d'arrêt au démarrage : le brouillon en mémoire est juste, l'écriture sera retentée au prochain geste.
+                AppLog.For(nameof(ScanViewModel)).Evt(LogEvents.Draft, LogCategories.Document, "echec")
+                    .Warning(exception, "Brouillon corrigé impossible à réécrire au chargement");
+            }
+        }
     }
 
-    private void PersistDraft()
+    /// <summary>
+    /// Ouvre un geste : les changements du brouillon sont notés, écrits une seule fois à la fin. Un geste déjà ouvert
+    /// n'est pas compté une seconde fois (deux contacts sur la roue) : une seule fermeture suffit toujours.
+    /// </summary>
+    public void BeginDraftGesture(DraftGesture gesture) => _draftGate.Begin(gesture);
+
+    /// <summary>Ferme un geste (sans effet s'il n'est pas ouvert) ; le dernier fermé écrit le brouillon s'il a changé.</summary>
+    public void EndDraftGesture(DraftGesture gesture)
+    {
+        if (_draftGate.End(gesture))
+        {
+            PersistDraft();
+        }
+    }
+
+    /// <summary>
+    /// Glisser d'une vignette : la liste retire puis réinsère la page (deux changements, ~10 ms d'écart).
+    /// L'état intermédiaire (une page de moins) n'est jamais écrit ; le brouillon l'est une fois, au lâcher.
+    /// </summary>
+    public void BeginPageReorder()
+    {
+        if (!_draftGate.Begin(DraftGesture.PageReorder))
+        {
+            return;
+        }
+
+        _reorderSnapshot = Pages.ToList();
+    }
+
+    public void EndPageReorder()
+    {
+        _reorderSnapshot = null;
+        EndDraftGesture(DraftGesture.PageReorder);
+    }
+
+    /// <summary>
+    /// Fermeture de l'app : ferme le geste du curseur Zoom en attente (ligne INFO et écriture) puis écrit le brouillon
+    /// s'il reste un changement non écrit. Pendant le glisser d'une vignette, la liste peut être dans son état
+    /// intermédiaire (une page de moins) : on écrit les pages d'avant le glisser, dans leur ordre d'avant, avec leurs
+    /// réglages actuels — un changement antérieur encore différé (geste du Zoom fermé pendant le glisser) n'est pas perdu.
+    /// </summary>
+    public void FlushDraft()
+    {
+        CloseZoomGesture();
+        if (!_draftGate.IsDirty)
+        {
+            return;
+        }
+
+        if (_draftGate.IsOpen(DraftGesture.PageReorder) && _reorderSnapshot is { } before)
+        {
+            AppLog.For(nameof(ScanViewModel)).Evt(LogEvents.Draft, LogCategories.Document, "garde")
+                .Debug("Brouillon écrit à la fermeture pendant le glisser d'une page : ordre d'avant le glisser, {Count} page(s)",
+                    before.Count);
+            PersistDraft(before);
+            return;
+        }
+
+        PersistDraft();
+    }
+
+    private void PersistOrDefer()
     {
         if (_loadingDraft)
         {
             return;
         }
 
-        DraftStore.Save(Pages.Select(page => new DraftPage
+        if (_draftGate.NoteChange())
+        {
+            PersistDraft();
+        }
+    }
+
+    private void PersistDraft() => PersistDraft(Pages);
+
+    private void PersistDraft(IEnumerable<DocumentPage> pages)
+    {
+        if (_loadingDraft)
+        {
+            return;
+        }
+
+        _draftGate.MarkWritten();
+        DraftStore.Save(pages.Select(page => new DraftPage
         {
             File = Path.GetFileName(page.JpegPath),
             PixelWidth = page.PixelWidth,
@@ -1221,7 +1360,8 @@ public partial class ScanViewModel : ObservableObject
                     OcrSummary = "";
                 }
 
-                PersistDraft();
+                // Pendant un geste (roue, glisser, curseur Zoom) : noté, écrit une fois à la fin du geste.
+                PersistOrDefer();
             }
         };
     }

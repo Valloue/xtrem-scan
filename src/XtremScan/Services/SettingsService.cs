@@ -18,7 +18,6 @@ public sealed class SettingsService : ISettingsService
     public SettingsService(ILogger<SettingsService> logger)
     {
         _logger = logger;
-        AppPaths.EnsureDirectories();
         _path = AppPaths.SettingsFile;
         _file = Load();
     }
@@ -149,6 +148,8 @@ public sealed class SettingsService : ISettingsService
         try
         {
             var json = JsonSerializer.Serialize(_file, new JsonSerializerOptions { WriteIndented = true });
+            // Dossier créé au moment d'écrire (plus de création d'avance, revue n° 14, D-2).
+            Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
             var temporary = _path + ".tmp";
             File.WriteAllText(temporary, json);
             File.Move(temporary, _path, overwrite: true);
