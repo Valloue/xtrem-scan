@@ -381,7 +381,11 @@ public sealed partial class ScanPage : Page
             AngleWheel.ReleasePointerCapture(e.Pointer);
             // Une ligne par geste de roue, au relâchement ou à la perte de la capture (Alt+Tab),
             // jamais une par mouvement de souris. _wheelDrag déjà à false : pas de seconde ligne.
-            Log.Evt(LogEvents.PageEdit, LogCategories.Usage, "angle").Information(
+            // Clic sans mouvement (angle inchangé) : DEBUG, une action qui ne change rien n'est pas une ligne INFO
+            // (tests n° 6, R-3).
+            var unchanged = ViewModel.RotationDegrees.Equals(_wheelStartAngle);
+            Log.Evt(LogEvents.PageEdit, LogCategories.Usage, "angle").Write(
+                unchanged ? Serilog.Events.LogEventLevel.Debug : Serilog.Events.LogEventLevel.Information,
                 "Angle image {Degrees}°, format inchangé",
                 ViewModel.RotationDegrees.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture));
         }

@@ -80,7 +80,11 @@ internal static class LegacyDataMigration
 
         Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
         var partial = destination + ".part";
+        ClearReadOnly(partial);
         File.Copy(source, partial, overwrite: true);
+        // File.Copy garde l'attribut lecture seule de l'ancien fichier : retiré, sinon l'app ne pourrait plus réécrire
+        // la copie (réglages, brouillon). Retiré aussi d'un .part laissé par un essai coupé, que File.Copy n'écraserait pas.
+        ClearReadOnly(partial);
         try
         {
             File.Move(partial, destination, overwrite: false);
@@ -94,6 +98,15 @@ internal static class LegacyDataMigration
         }
 
         copied++;
+    }
+
+    private static void ClearReadOnly(string path)
+    {
+        if (!File.Exists(path))
+            return;
+        var attributes = File.GetAttributes(path);
+        if ((attributes & FileAttributes.ReadOnly) != 0)
+            File.SetAttributes(path, attributes & ~FileAttributes.ReadOnly);
     }
 
     /// <param name="indexFiles">Noms des fichiers qui citent les autres (index, sommaire) : copiés en dernier.</param>

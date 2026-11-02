@@ -33,6 +33,8 @@
             IsBackButtonVisible="Collapsed"
             IsSettingsVisible="False"
             Loaded="Nav_Loaded"
+            PaneOpened="Nav_PaneOpened"
+            PaneClosed="Nav_PaneClosed"
             SelectionChanged="Nav_SelectionChanged">
             <NavigationView.MenuItems>
                 <NavigationViewItem Content="Scanner" Tag="scan">

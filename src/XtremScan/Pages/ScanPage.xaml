@@ -10,8 +10,27 @@
             <ColumnDefinition Width="360" />
             <ColumnDefinition Width="*" />
         </Grid.ColumnDefinitions>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
 
-        <ScrollViewer Grid.Column="0">
+        <!-- Échec d'écriture du brouillon : InfoBar à part, retirée seulement à la prochaine écriture réussie (revue n° 17, D-1).
+             En tête de page, sur les deux colonnes : visible sans défiler à la taille de départ (tests n° 9, D-1).
+             Repliée (Collapsed) quand il n'y a pas d'échec : la ligne Auto ne prend alors aucune place. -->
+        <InfoBar
+            x:Name="DraftWarningBar"
+            Grid.Row="0"
+            Grid.ColumnSpan="2"
+            Margin="0,0,0,12"
+            AutomationProperties.AutomationId="DraftWarningBar"
+            IsOpen="True"
+            Visibility="{x:Bind ViewModel.DraftWarning, Mode=OneWay, Converter={StaticResource StringToVis}}"
+            Severity="Warning"
+            IsClosable="False"
+            Message="{x:Bind ViewModel.DraftWarning, Mode=OneWay}" />
+
+        <ScrollViewer Grid.Row="1" Grid.Column="0">
             <StackPanel Spacing="12">
                 <TextBlock Text="Scanner" Style="{ThemeResource TitleTextBlockStyle}" />
 
@@ -109,7 +128,7 @@
             </StackPanel>
         </ScrollViewer>
 
-        <Grid Grid.Column="1" RowSpacing="8">
+        <Grid Grid.Row="1" Grid.Column="1" RowSpacing="8">
             <Grid.RowDefinitions>
                 <RowDefinition Height="*" />
                 <RowDefinition Height="Auto" />
@@ -141,8 +160,12 @@
                             HorizontalScrollMode="Enabled"
                             VerticalScrollMode="Enabled"
                             ZoomMode="Disabled">
+                            <!-- Toucher : ManipulationMode hors System, sinon le ScrollViewer prend le glisser d'un doigt
+                                 (défilement tactile) et l'image ne bouge pas (tests n° 8, R-5). Comme à la souris :
+                                 un glisser déplace l'image, les barres et la molette font défiler. -->
                             <Grid
                                 x:Name="PageHost"
+                                ManipulationMode="TranslateX,TranslateY"
                                 PointerWheelChanged="PageView_Wheel"
                                 PointerPressed="PageView_PointerPressed"
                                 PointerMoved="PageView_PointerMoved"
@@ -218,6 +241,7 @@
                     <Button
                         Grid.Column="0"
                         VerticalAlignment="Center"
+                        AutomationProperties.Name="90° gauche"
                         Command="{x:Bind ViewModel.RotateLeftCommand}"
                         ToolTipService.ToolTip="Tourner la page de 90° vers la gauche">
                         <StackPanel Spacing="2">
@@ -254,6 +278,7 @@
                     <Button
                         Grid.Column="2"
                         VerticalAlignment="Center"
+                        AutomationProperties.Name="90° droite"
                         Command="{x:Bind ViewModel.RotateRightCommand}"
                         ToolTipService.ToolTip="Tourner la page de 90° vers la droite">
                         <StackPanel Spacing="2">

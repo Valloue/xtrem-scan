@@ -29,6 +29,11 @@ public partial class ScanViewModel : ObservableObject
     // glisser d'une vignette) : une écriture et une ligne SCAN-DOC-005 au bout du geste, pas une par mouvement.
     // Chaque geste est ouvert au plus une fois (DraftWriteGate) : une ouverture en double ne bloque jamais les écritures.
     private readonly DraftWriteGate _draftGate = new();
+    // Écriture du brouillon refusée (tests n° 8, R-1) : message dans DraftWarning, propriété et InfoBar à part,
+    // retiré seulement à la prochaine écriture réussie (revue n° 17, D-1 : Warning sert aux autres avertissements).
+    private const string DraftWriteFailedMessage =
+        "Le document en cours n'a pas pu être enregistré sur le disque. Vos dernières modifications ne seront pas reprises au prochain lancement.";
+    private bool _closing;
     // Pages au début du glisser d'une vignette : écrites telles quelles si l'app se ferme pendant le glisser.
     private List<DocumentPage>? _reorderSnapshot;
     private int _progressEpoch;
@@ -61,64 +66,71 @@ public partial class ScanViewModel : ObservableObject
     public IReadOnlyList<ScanFormat> Formats { get; private set; } = [];
 
     [ObservableProperty]
-    private ScannerDevice? selectedDevice;
+    public partial ScannerDevice? SelectedDevice { get; set; }
 
     [ObservableProperty]
-    private ScanSourceCapabilities? selectedSource;
+    public partial ScanSourceCapabilities? SelectedSource { get; set; }
 
     [ObservableProperty]
-    private int selectedDpi;
+    public partial int SelectedDpi { get; set; }
 
     [ObservableProperty]
-    private NamedValue? selectedColor;
+    public partial NamedValue? SelectedColor { get; set; }
 
     [ObservableProperty]
-    private NamedValue? selectedDepth;
+    public partial NamedValue? SelectedDepth { get; set; }
 
     [ObservableProperty]
-    private ScanFormat? selectedFormat;
+    public partial ScanFormat? SelectedFormat { get; set; }
 
     [ObservableProperty]
-    private bool isBusy;
+    public partial bool IsBusy { get; set; }
 
     [ObservableProperty]
-    private bool useResolutionList;
+    public partial bool UseResolutionList { get; set; }
 
     [ObservableProperty]
-    private int minimumDpi;
+    public partial int MinimumDpi { get; set; }
 
     [ObservableProperty]
-    private int maximumDpi = 1;
+    public partial int MaximumDpi { get; set; } = 1;
 
     [ObservableProperty]
-    private int stepDpi = 1;
+    public partial int StepDpi { get; set; } = 1;
 
     [ObservableProperty]
-    private string resolutionSummary = "";
+    public partial string ResolutionSummary { get; set; } = "";
 
     [ObservableProperty]
-    private string opticalSummary = "";
+    public partial string OpticalSummary { get; set; } = "";
 
     [ObservableProperty]
-    private string status = "Choisis un scanner.";
+    public partial string Status { get; set; } = "Choisis un scanner.";
 
     [ObservableProperty]
-    private string? error;
+    public partial string? Error { get; set; }
 
     [ObservableProperty]
-    private string? warning;
+    public partial string? Warning { get; set; }
+
+    /// <summary>
+    /// Échec d'écriture du brouillon (<c>session.json</c>) : affiché dans sa propre InfoBar, tant que l'échec dure.
+    /// Seule une écriture réussie le retire ; aucun autre message ne le touche, et il ne touche pas <see cref="Warning"/>.
+    /// </summary>
+    [ObservableProperty]
+    public partial string? DraftWarning { get; set; }
 
     [ObservableProperty]
-    private ImageSource? preview;
+    public partial ImageSource? Preview { get; set; }
 
     [ObservableProperty]
-    private DocumentPage? selectedPage;
+    public partial DocumentPage? SelectedPage { get; set; }
 
     [ObservableProperty]
-    private bool isScanning;
+    public partial bool IsScanning { get; set; }
 
     [ObservableProperty]
-    private int scanPercent;
+    public partial int ScanPercent { get; set; }
 
     public bool CanRecognizeText => !IsBusy && Pages.Count > 0;
 
@@ -129,10 +141,10 @@ public partial class ScanViewModel : ObservableObject
     public string ScanLabel => SelectedFormat?.Id == ScanFormats.Pdf ? "Ajouter une page" : "Scanner";
 
     [ObservableProperty]
-    private string ocrSummary = "";
+    public partial string OcrSummary { get; set; } = "";
 
     [ObservableProperty]
-    private double rotationDegrees;
+    public partial double RotationDegrees { get; set; }
 
     public async Task InitializeAsync()
     {
@@ -158,7 +170,7 @@ public partial class ScanViewModel : ObservableObject
                 "Scanners trouvés : {Count} en {DurationMs} ms", devices.Count, clock.ElapsedMilliseconds);
             Devices = devices;
             OnPropertyChanged(nameof(Devices));
-            var preferred = devices.FirstOrDefault(device => device.Id == _settings.LastDeviceId) ?? devices.FirstOrDefault();
+            var preferred = devices.FirstOrDefault(device => device.Id == _settings.Current.LastDeviceId) ?? devices.FirstOrDefault();
             _loadingDevices = true;
             SelectedDevice = preferred;
             _loadingDevices = false;
@@ -199,7 +211,7 @@ public partial class ScanViewModel : ObservableObject
         // ID WIA seulement (ni nom affiché, ni adresse).
         _logger.LogEvt(LogLevel.Information, LogEvents.DeviceSelect, LogCategories.Usage, "ok",
             "Scanner choisi : {Device}", value.Id);
-        _settings.LastDeviceId = value.Id;
+        _settings.Update(s => s.LastDeviceId = value.Id);
         _ = LoadSourcesAsync(value.Id);
     }
 
@@ -220,20 +232,20 @@ public partial class ScanViewModel : ObservableObject
         OnPropertyChanged(nameof(Formats));
 
         _applyingSource = true;
-        SelectedColor = ColorModes.FirstOrDefault(mode => mode.Value == _settings.LastColorMode)
+        SelectedColor = ColorModes.FirstOrDefault(mode => mode.Value == _settings.Current.LastColorMode)
             ?? ColorModes.FirstOrDefault(mode => mode.Value == 3)
             ?? ColorModes.FirstOrDefault();
         SelectedDepth = BitDepths.FirstOrDefault(mode => mode.Value == 24) ?? BitDepths.LastOrDefault();
-        SelectedFormat = Formats.FirstOrDefault(format => format.Id == _settings.LastFormatId) ?? Formats.FirstOrDefault();
-        if (_settings.LastDpiX is int savedX && savedX > 0)
+        SelectedFormat = Formats.FirstOrDefault(format => format.Id == _settings.Current.LastFormatId) ?? Formats.FirstOrDefault();
+        if (_settings.Current.LastDpiX is int savedX && savedX > 0)
         {
             _dpiX = savedX;
-            _dpiY = _settings.LastDpiY ?? savedX;
+            _dpiY = _settings.Current.LastDpiY ?? savedX;
         }
 
         _applyingSource = false;
         OnPropertyChanged(nameof(ScanLabel));
-        BindResolution(value, useOpticalDefault: !(_settings.LastDpiX is int stored && stored > 0));
+        BindResolution(value, useOpticalDefault: !(_settings.Current.LastDpiX is int stored && stored > 0));
         Warning = value.Horizontal.Maximum <= 300 && value.Vertical.Maximum <= 300
             ? "Ce pilote ne déclare que " + value.Horizontal.Maximum + " dpi. Le pilote de classe Windows bride souvent les multifonctions réseau : installe le pilote du constructeur."
             : null;
@@ -260,8 +272,11 @@ public partial class ScanViewModel : ObservableObject
             "Résolution {DpiX}x{DpiY} dpi", _dpiX, _dpiY);
         if (!_applyingSource)
         {
-            _settings.LastDpiX = _dpiX;
-            _settings.LastDpiY = _dpiY;
+            _settings.Update(s =>
+            {
+                s.LastDpiX = _dpiX;
+                s.LastDpiY = _dpiY;
+            });
         }
 
         UpdateSummaries(SelectedSource);
@@ -290,8 +305,11 @@ public partial class ScanViewModel : ObservableObject
         ApplyPair(SelectedSource, horizontal.Maximum, vertical.Maximum);
         _logger.LogEvt(LogLevel.Information, LogEvents.ResolutionMax, LogCategories.Usage, "ok",
             "Maximum appliqué : {DpiX}x{DpiY} dpi ({Source})", _dpiX, _dpiY, SelectedSource.Kind.ToString());
-        _settings.LastDpiX = _dpiX;
-        _settings.LastDpiY = _dpiY;
+        _settings.Update(s =>
+        {
+            s.LastDpiX = _dpiX;
+            s.LastDpiY = _dpiY;
+        });
         UpdateSummaries(SelectedSource);
         OnPropertyChanged(nameof(DpiBox));
     }
@@ -479,7 +497,7 @@ public partial class ScanViewModel : ObservableObject
         {
             _logger.LogEvt(LogLevel.Information, LogEvents.ScanSetting, LogCategories.Usage, "format",
                 "Format choisi : {Format}", value.Id);
-            _settings.LastFormatId = value.Id;
+            _settings.Update(s => s.LastFormatId = value.Id);
         }
     }
 
@@ -650,7 +668,7 @@ public partial class ScanViewModel : ObservableObject
     public string AngleText => RotationDegrees.ToString("0.0", System.Globalization.CultureInfo.CurrentCulture) + " °";
 
     [ObservableProperty]
-    private double zoom = 1;
+    public partial double Zoom { get; set; } = 1;
 
     public string ZoomText => Math.Round(PageFrame.NormalizeZoom(Zoom) * 100d).ToString(System.Globalization.CultureInfo.CurrentCulture) + " %";
 
@@ -1067,7 +1085,7 @@ public partial class ScanViewModel : ObservableObject
 
         _logger.LogEvt(LogLevel.Information, LogEvents.ScanSetting, LogCategories.Usage, "couleur",
             "Mode couleur choisi : {ColorMode}", value.Value);
-        _settings.LastColorMode = value.Value;
+        _settings.Update(s => s.LastColorMode = value.Value);
         BindResolution(SelectedSource, useOpticalDefault: false);
     }
 
@@ -1214,18 +1232,10 @@ public partial class ScanViewModel : ObservableObject
 
         // Valeurs corrigées au chargement : le brouillon corrigé est réécrit une fois, par le chemin d'écriture normal,
         // pour que le WARN `corrige` ne revienne pas à chaque lancement (revue n° 15, R-1).
+        // Échec d'écriture : WARN `echec` et message à l'utilisateur dans PersistDraft, sans arrêt au démarrage.
         if (corrected)
         {
-            try
-            {
-                PersistDraft();
-            }
-            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
-            {
-                // Pas d'arrêt au démarrage : le brouillon en mémoire est juste, l'écriture sera retentée au prochain geste.
-                AppLog.For(nameof(ScanViewModel)).Evt(LogEvents.Draft, LogCategories.Document, "echec")
-                    .Warning(exception, "Brouillon corrigé impossible à réécrire au chargement");
-            }
+            PersistDraft();
         }
     }
 
@@ -1272,6 +1282,8 @@ public partial class ScanViewModel : ObservableObject
     /// </summary>
     public void FlushDraft()
     {
+        // Fermeture : un échec d'écriture est journalisé, sans message dans une fenêtre qui se ferme.
+        _closing = true;
         CloseZoomGesture();
         if (!_draftGate.IsDirty)
         {
@@ -1313,6 +1325,34 @@ public partial class ScanViewModel : ObservableObject
         }
 
         _draftGate.MarkWritten();
+        try
+        {
+            SaveDraft(pages);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            // session.json refusé (lecture seule, disque plein, verrou) : jamais une exception UI muette (tests n° 8, R-1).
+            // Le changement reste en attente : réessayé au prochain geste et à la fermeture.
+            _draftGate.MarkFailed();
+            AppLog.For(nameof(ScanViewModel)).Evt(LogEvents.Draft, LogCategories.Document, "echec")
+                .Warning(exception, "Brouillon impossible à écrire, nouvel essai au prochain changement");
+            if (!_closing)
+            {
+                DraftWarning = DraftWriteFailedMessage;
+            }
+
+            return;
+        }
+
+        if (DraftWarning is not null && !_closing)
+        {
+            // L'écriture repasse : le message d'échec n'est plus vrai.
+            DraftWarning = null;
+        }
+    }
+
+    private static void SaveDraft(IEnumerable<DocumentPage> pages)
+    {
         DraftStore.Save(pages.Select(page => new DraftPage
         {
             File = Path.GetFileName(page.JpegPath),

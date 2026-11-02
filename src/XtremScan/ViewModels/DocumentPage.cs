@@ -19,26 +19,29 @@ public partial class DocumentPage : ObservableObject
     public required ImageSource Image { get; init; }
 
     [ObservableProperty]
-    private ImageSource? thumbnail;
+    public partial ImageSource? Thumbnail { get; set; }
 
     [ObservableProperty]
-    private int quarterTurns;
+    public partial int QuarterTurns { get; set; }
 
     [ObservableProperty]
-    private int cropX;
+    public partial int CropX { get; set; }
 
     [ObservableProperty]
-    private int cropY;
+    public partial int CropY { get; set; }
 
     [ObservableProperty]
-    private int cropWidth;
+    public partial int CropWidth { get; set; }
 
     [ObservableProperty]
-    private int cropHeight;
+    public partial int CropHeight { get; set; }
 
     [ObservableProperty]
-    private double skewDegrees;
+    public partial double SkewDegrees { get; set; }
 
+    // Exception à la conversion en propriétés partielles (Q10, réponse de l'utilisateur du 2026-11-01 « Garder les 4 champs ») :
+    // SetFrame écrit les quatre champs directement pour ne lever qu'une notification (FrameX). Une propriété partielle
+    // n'expose pas de champ : ces quatre-là restent des champs (4 avertissements MVVMTK0045 attendus).
     [ObservableProperty]
     private double frameX;
 
@@ -52,10 +55,10 @@ public partial class DocumentPage : ObservableObject
     private double frameHeight = 1;
 
     [ObservableProperty]
-    private double zoom = 1;
+    public partial double Zoom { get; set; } = 1;
 
     [ObservableProperty]
-    private int frameTurns;
+    public partial int FrameTurns { get; set; }
 
     /// <summary>Point de la feuille autour duquel le zoom et le quart de tour restent fixes quand on déplace la sélection.</summary>
     public double AnchorX { get; set; } = double.NaN;
@@ -95,7 +98,7 @@ public partial class DocumentPage : ObservableObject
     }
 
     [ObservableProperty]
-    private int wordCount;
+    public partial int WordCount { get; set; }
 
     public IReadOnlyList<OcrWordBox> Words { get; private set; } = [];
 

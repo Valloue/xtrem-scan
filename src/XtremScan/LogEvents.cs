@@ -60,6 +60,7 @@ internal static class LogEvents
     public const string OcrRead = "SCAN-OCR-003";         // lecture Tesseract d'une image (mots, confiance)
     public const string OcrOrientation = "SCAN-OCR-004";  // modèle d'orientation Tesseract
     public const string ViewZoom = "SCAN-UI-004";         // zoom / déplacement de l'aperçu
+    public const string NavPane = "SCAN-NAV-002";         // volet de navigation (hamburger) ouvert / fermé, DEBUG
 }
 
 /// <summary>Catégories (champ <c>cat</c> du .clef). Le module utilise aussi <c>cycle</c>, <c>system</c>, <c>crash</c>, <c>log</c>.</summary>

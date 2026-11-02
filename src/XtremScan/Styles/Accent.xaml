@@ -1,39 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Accent PROPRE à l'app, indépendant de la couleur d'accent de Windows (structure du modèle de Commun).
+  Xtrem Scan : orange de l'icône #FF751F (D-UI-ACCENT), texte des boutons d'accent brun très foncé (#FF1A1008).
+  WinUI prend Dark1 pour les boutons d'accent en thème clair et Light2 en thème sombre.
+  Convertisseurs et style PlainCheckBox de l'app : déplacés dans App.xaml (lot D5 de la grosse mise à jour).
+-->
 <ResourceDictionary
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-    xmlns:conv="using:XtremScan.Converters">
-
-    <conv:BoolToVisibilityConverter x:Key="BoolToVis" />
-    <conv:StringToVisibilityConverter x:Key="StringToVis" />
-
-    <Style x:Key="PlainCheckBox" TargetType="CheckBox">
-        <Setter Property="MinWidth" Value="0" />
-        <Setter Property="Template">
-            <Setter.Value>
-                <ControlTemplate TargetType="CheckBox">
-                    <StackPanel Orientation="Horizontal" Spacing="8">
-                        <Border
-                            Width="18"
-                            Height="18"
-                            BorderBrush="{ThemeResource TextControlForeground}"
-                            BorderThickness="2"
-                            CornerRadius="4">
-                            <TextBlock
-                                HorizontalAlignment="Center"
-                                VerticalAlignment="Center"
-                                FontSize="12"
-                                Text="✓"
-                                Visibility="{Binding IsChecked, RelativeSource={RelativeSource TemplatedParent}, Converter={StaticResource BoolToVis}}" />
-                        </Border>
-                        <ContentPresenter VerticalAlignment="Center" />
-                    </StackPanel>
-                </ControlTemplate>
-            </Setter.Value>
-        </Setter>
-    </Style>
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
 
     <ResourceDictionary.ThemeDictionaries>
-        <!-- Orange de l'icône #FF751F. Le bouton sombre utilise Light2, le bouton clair Dark1. -->
         <ResourceDictionary x:Key="Default">
             <Color x:Key="SystemAccentColor">#FFFF751F</Color>
             <Color x:Key="SystemAccentColorDark1">#FFE06614</Color>

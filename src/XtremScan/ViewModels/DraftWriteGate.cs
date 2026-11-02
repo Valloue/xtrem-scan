@@ -62,4 +62,7 @@ public sealed class DraftWriteGate
 
     /// <summary>Le brouillon vient d'être écrit : plus rien n'attend.</summary>
     public void MarkWritten() => IsDirty = false;
+
+    /// <summary>L'écriture vient d'échouer : le changement attend encore (réessayé au prochain geste ou à la fermeture).</summary>
+    public void MarkFailed() => IsDirty = true;
 }

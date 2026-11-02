@@ -4,6 +4,7 @@ using Microsoft.Extensions.Logging;
 using Microsoft.UI.Xaml;
 using Serilog;
 using Xtrem.Logging;
+using XtremScan.Models;
 using XtremScan.Services;
 using XtremScan.ViewModels;
 
@@ -14,8 +15,9 @@ namespace XtremScan;
 /// accroche de fin de session Windows, fermeture qualifiée (raison écrite au journal).
 /// </summary>
 /// <remarks>
-/// Grosse mise à jour, lot D3 : seul le journal est branché ici. L'arrêt passe encore par <see cref="Stop"/> ;
-/// <c>AppLifetime</c> (référence Commun) le remplace au lot D6, la télémétrie (options <c>Telemetry</c>) arrive au lot D7.
+/// Grosse mise à jour : journal branché ici au lot D3 ; réglages (<see cref="ISettingsService"/>), thème et
+/// <c>MainWindow</c> injectée au lot D5. L'arrêt passe encore par <see cref="Stop"/> : <c>AppLifetime</c> (référence Commun)
+/// le remplace au lot D6 ; la télémétrie (options <c>Telemetry</c>, <c>IsEnabled</c>, <c>Refresh</c>) arrive au lot D7.
 /// </remarks>
 public partial class App : Application
 {
@@ -25,6 +27,9 @@ public partial class App : Application
     private readonly LoggingHost _host;
     private readonly ServiceProvider _services;
     private readonly ILogger<App> _logger;
+    private readonly ISettingsService _settings;
+    private MainWindow? _window;
+    private string? _appliedTheme;
     private HostShutdownHook? _shutdownHook;
     private volatile bool _windowsSessionEnding;
     private int _stopped;
@@ -59,6 +64,9 @@ public partial class App : Application
         _services = ConfigureServices(_host, notices);
         Services = _services;
         _logger = _services.GetRequiredService<ILogger<App>>();
+        _settings = _services.GetRequiredService<ISettingsService>();
+        // Thème appliqué à chaque changement de réglage (télémétrie : IsEnabled / Refresh au lot D7).
+        _settings.Changed += OnSettingsChanged;
 
         InitializeComponent();
     }
@@ -67,8 +75,12 @@ public partial class App : Application
     {
         try
         {
-            var window = new MainWindow();
+            var window = new MainWindow(
+                _services.GetRequiredService<ILogger<MainWindow>>(),
+                _services.GetRequiredService<StartupNotices>());
             MainWindow = window;
+            _window = window;
+            ApplyTheme(_settings.Current.Theme);
             window.Closed += OnMainWindowClosed;
             window.Activate();
 
@@ -103,6 +115,7 @@ public partial class App : Application
         services.AddSingleton(notices);
 
         services.AddSingleton<ISettingsService, SettingsService>();
+        services.AddSingleton<IThemeService, ThemeService>();
         services.AddSingleton<WiaScannerService>();
         services.AddSingleton<BrotherScanClient>();
         services.AddSingleton<ScannerAddressResolver>();
@@ -112,6 +125,7 @@ public partial class App : Application
         services.AddSingleton<DraftFlush>();
         services.AddSingleton<ScanViewModel>();
         services.AddSingleton<AboutViewModel>();
+        services.AddTransient<SettingsViewModel>();
 
         return services.BuildServiceProvider(new ServiceProviderOptions { ValidateOnBuild = true, ValidateScopes = true });
     }
@@ -186,6 +200,22 @@ public partial class App : Application
         }
 
         _host.Close(reason, exitCode);
+    }
+
+    private void OnSettingsChanged(object? sender, EventArgs e)
+    {
+        var theme = _settings.Current.Theme;
+        if (_window is not null)
+            _window.DispatcherQueue.TryEnqueue(() => ApplyTheme(theme));
+    }
+
+    private void ApplyTheme(string theme)
+    {
+        if (_window is null || string.Equals(_appliedTheme, theme, StringComparison.Ordinal))
+            return;
+
+        _services.GetRequiredService<IThemeService>().Apply(_window, theme);
+        _appliedTheme = theme;
     }
 
     private void OnUnhandledException(object sender, Microsoft.UI.Xaml.UnhandledExceptionEventArgs e)

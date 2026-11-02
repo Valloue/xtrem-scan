@@ -259,8 +259,19 @@ public static class DraftStore
         Directory.CreateDirectory(AppPaths.Document);
         var json = JsonSerializer.Serialize(pages, new JsonSerializerOptions { WriteIndented = true });
         var temporary = FilePath + ".tmp";
-        File.WriteAllText(temporary, json);
-        File.Move(temporary, FilePath, overwrite: true);
+        try
+        {
+            File.WriteAllText(temporary, json);
+            File.Move(temporary, FilePath, overwrite: true);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            // Écriture refusée (session.json en lecture seule, disque plein…) : pas de .tmp laissé ; l'appelant journalise
+            // l'échec et prévient l'utilisateur (tests n° 8, R-1).
+            DeleteTemporary(temporary);
+            throw;
+        }
+
         AppLog.For(nameof(DraftStore)).Evt(LogEvents.Draft, LogCategories.Document, "ecrit").Debug("Brouillon enregistré : {Count} page(s)", pages.Count);
     }
 
@@ -274,10 +285,26 @@ public static class DraftStore
                 AppLog.For(nameof(DraftStore)).Evt(LogEvents.Draft, LogCategories.Document, "supprime").Debug("Brouillon supprimé");
             }
         }
-        catch (IOException exception)
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
             AppLog.For(nameof(DraftStore)).Evt(LogEvents.Draft, LogCategories.Document, "echec")
                 .Warning(exception, "Brouillon impossible à supprimer");
+        }
+    }
+
+    private static void DeleteTemporary(string temporary)
+    {
+        try
+        {
+            if (File.Exists(temporary))
+            {
+                File.Delete(temporary);
+            }
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            AppLog.For(nameof(DraftStore)).Evt(LogEvents.Draft, LogCategories.Document, "tmp-garde")
+                .Debug("Brouillon : fichier temporaire impossible à retirer ({Type})", exception.GetType().Name);
         }
     }
 }

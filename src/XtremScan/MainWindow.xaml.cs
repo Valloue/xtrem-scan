@@ -9,14 +9,21 @@ using XtremScan.Services;
 
 namespace XtremScan;
 
+/// <summary>
+/// Fenêtre principale : bandeau des anciennes données en haut, puis NavigationView (Scanner, Réglages, À propos, D-UI-SHELL).
+/// Le thème (Système / Clair / Sombre) est posé par l'App (<see cref="IThemeService"/>) sur la racine de la fenêtre.
+/// </summary>
 public sealed partial class MainWindow : Window
 {
     private readonly ILogger<MainWindow> _logger;
+    // Volet de navigation : journal seulement après le chargement (le IsPaneOpen = false de Nav_Loaded ne compte pas),
+    // et une fermeture n'est notée qu'après une ouverture notée.
+    private bool _navReady;
+    private bool _paneOpenLogged;
 
-    public MainWindow()
+    public MainWindow(ILogger<MainWindow> logger, StartupNotices notices)
     {
-        // Journal du module (grosse mise à jour, lot D3) ; injecté par le constructeur au lot D5/D6 (référence).
-        _logger = App.Services.GetRequiredService<ILogger<MainWindow>>();
+        _logger = logger;
         InitializeComponent();
         var iconPath = Path.Combine(AppContext.BaseDirectory, "Assets", "XtremScan.ico");
         if (File.Exists(iconPath))
@@ -31,7 +38,7 @@ public sealed partial class MainWindow : Window
         }
 
         AppWindow.Resize(new Windows.Graphics.SizeInt32(1180, 760));
-        ShowStartupNotices(App.Services.GetRequiredService<StartupNotices>());
+        ShowStartupNotices(notices);
     }
 
     /// <summary>
@@ -69,6 +76,31 @@ public sealed partial class MainWindow : Window
         {
             Nav.SelectedItem = Nav.MenuItems[0];
         }
+
+        _navReady = true;
+    }
+
+    private void Nav_PaneOpened(NavigationView sender, object args)
+    {
+        if (!_navReady || _paneOpenLogged)
+        {
+            return;
+        }
+
+        _paneOpenLogged = true;
+        // Geste d'interface sans effet sur le scan : DEBUG (revue n° 12, lot D5).
+        _logger.LogEvt(LogLevel.Debug, LogEvents.NavPane, LogCategories.Usage, "ouvert", "Volet de navigation ouvert");
+    }
+
+    private void Nav_PaneClosed(NavigationView sender, object args)
+    {
+        if (!_navReady || !_paneOpenLogged)
+        {
+            return;
+        }
+
+        _paneOpenLogged = false;
+        _logger.LogEvt(LogLevel.Debug, LogEvents.NavPane, LogCategories.Usage, "ferme", "Volet de navigation fermé");
     }
 
     private void Nav_SelectionChanged(NavigationView sender, NavigationViewSelectionChangedEventArgs args)
