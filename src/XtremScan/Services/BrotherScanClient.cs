@@ -2,6 +2,7 @@ using System.Buffers.Binary;
 using System.Net;
 using System.Net.Sockets;
 using Microsoft.Extensions.Logging;
+using Xtrem.Logging;
 using XtremScan.Scanning;
 
 namespace XtremScan.Services;
@@ -26,12 +27,29 @@ public sealed class BrotherScanClient
         {
             try
             {
-                return await ProbeCoreAsync(host);
+                var profile = await ProbeCoreAsync(host);
+                if (attempt > 1)
+                {
+                    // Issue de la reprise en DEBUG (toujours écrite et envoyée) : le choix du scanner a déjà ses 2 INFO.
+                    _logger.LogEvt(LogLevel.Debug, LogEvents.BrotherBusy, LogCategories.Scan, "reprise-ok",
+                        "Scanner Brother : reprise {Attempt} réussie", attempt - 1);
+                }
+
+                return profile;
             }
             catch (InvalidOperationException exception) when (exception.Message.Contains("occupé", StringComparison.Ordinal) && attempt < 4)
             {
-                _logger.LogInformation("Scanner Brother occupé, nouvel essai {Attempt}", attempt);
+                // WARN comme LogOperation.Retry du module ; toujours suivie de son issue (reprise-ok / reprise-echec).
+                _logger.LogEvt(LogLevel.Warning, LogEvents.BrotherBusy, LogCategories.Scan, "reprise",
+                    "Scanner Brother occupé, reprise {Attempt}", attempt);
                 await Task.Delay(TimeSpan.FromMilliseconds(400 * attempt));
+            }
+            catch (Exception) when (attempt > 1)
+            {
+                // Issue de la reprise ; l'exception elle-même est journalisée par l'appelant (ScannerService).
+                _logger.LogEvt(LogLevel.Warning, LogEvents.BrotherBusy, LogCategories.Scan, "reprise-echec",
+                    "Scanner Brother : reprise {Attempt} échouée", attempt - 1);
+                throw;
             }
         }
     }
@@ -59,9 +77,9 @@ public sealed class BrotherScanClient
             BrotherScanProtocol.CeilingProbeDpi,
             "CGRAY",
             CancellationToken.None);
-        _logger.LogInformation(
-            "Brother {Host} : gris {GrayX}x{GrayY} dpi, couleur {ColorX}x{ColorY} dpi",
-            host,
+        // Jamais l'adresse IP du scanner dans le journal (Q-1) : seulement ce que le bail annonce.
+        _logger.LogEvt(LogLevel.Debug, LogEvents.BrotherProbe, LogCategories.Scan, "ok",
+            "Port Brother : gris {GrayX}x{GrayY} dpi, couleur {ColorX}x{ColorY} dpi",
             gray.DpiX,
             gray.DpiY,
             color.DpiX,
@@ -91,9 +109,8 @@ public sealed class BrotherScanClient
             await ReadBannerAsync(stream, overall.Token);
             request.Progress?.Report(8);
             var lease = await LeaseOnStreamAsync(stream, request.DpiX, request.DpiY, mode, overall.Token);
-            _logger.LogInformation(
-                "Acquisition Brother {Host} demandée {AskX}x{AskY}, exécutée {DpiX}x{DpiY}, zone {Width}x{Height} px",
-                host,
+            _logger.LogEvt(LogLevel.Debug, LogEvents.BrotherScan, LogCategories.Scan, "bail",
+                "Acquisition Brother demandée {AskX}x{AskY}, exécutée {DpiX}x{DpiY}, zone {Width}x{Height} px",
                 request.DpiX,
                 request.DpiY,
                 lease.DpiX,
@@ -126,13 +143,15 @@ public sealed class BrotherScanClient
 
             var fileDpi = ImageHeaderDpi.TryRead(path);
             var exported = await ExportIfNeededAsync(path, request, fileDpi);
-            _logger.LogInformation("Fichier Brother écrit, dpi d'en-tête : {Dpi}", fileDpi);
+            _logger.LogEvt(LogLevel.Debug, LogEvents.AcquireFile, LogCategories.Scan, "ok",
+                "Fichier Brother écrit, dpi d'en-tête : {Dpi}", fileDpi);
             return exported;
         }
         catch (Exception exception) when (exception is not InvalidOperationException)
         {
             DeleteQuietly(path);
-            _logger.LogError(exception, "Acquisition Brother interrompue");
+            _logger.LogEvt(LogLevel.Error, exception, LogEvents.BrotherScan, LogCategories.Scan, "echec",
+                "Acquisition Brother interrompue");
             throw new InvalidOperationException("L'acquisition réseau a été interrompue.", exception);
         }
         catch
@@ -222,6 +241,15 @@ public sealed class BrotherScanClient
             client.SendTimeout = 8000;
             return client;
         }
+        catch (SocketException exception)
+        {
+            client.Dispose();
+            // Le message d'une SocketException de connexion porte l'adresse et le port du scanner :
+            // il ne doit jamais atteindre le journal (Q-1). On garde le code d'erreur, pas l'adresse.
+            throw new IOException(
+                "Port Brother injoignable (" + exception.SocketErrorCode + ", code " + exception.NativeErrorCode + ").",
+                exception.HResult);
+        }
         catch
         {
             client.Dispose();
@@ -236,8 +264,9 @@ public sealed class BrotherScanClient
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeout.Token);
         var read = await stream.ReadAsync(buffer.AsMemory(0, buffer.Length), linked.Token);
         var banner = System.Text.Encoding.ASCII.GetString(buffer, 0, read);
-        var hex = Convert.ToHexString(buffer, 0, Math.Min(read, 32));
-        _logger.LogInformation("Bannière Brother ({Count} octets) : {Hex}", read, hex);
+        // Nombre d'octets seulement, pas le contenu de la bannière (Q17).
+        _logger.LogEvt(LogLevel.Debug, LogEvents.BrotherBanner, LogCategories.Scan, "ok",
+            "Bannière Brother ({Count} octets)", read);
         if (banner.Contains("-NG 401", StringComparison.Ordinal))
         {
             throw new InvalidOperationException("Le scanner est occupé.");
@@ -332,8 +361,11 @@ public sealed class BrotherScanClient
                 File.Delete(path);
             }
         }
-        catch (IOException)
+        catch (IOException exception)
         {
+            // Méthode statique : journal du module par AppLog, sans chemin. Le fichier reste ; la suite continue.
+            AppLog.For(nameof(BrotherScanClient)).Evt(LogEvents.AcquireFile, LogCategories.Scan, "fichier-garde")
+                .Warning(exception, "Fichier partiel impossible à supprimer");
         }
     }
 }

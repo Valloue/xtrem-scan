@@ -7,6 +7,7 @@ using Microsoft.UI.Xaml.Shapes;
 using Microsoft.UI.Xaml.Navigation;
 using Serilog;
 using Windows.Foundation;
+using Xtrem.Logging;
 using XtremScan.Scanning;
 using XtremScan.Services;
 using XtremScan.ViewModels;
@@ -46,6 +47,10 @@ public sealed partial class ScanPage : Page
     private double _viewX;
     private double _viewY;
     private double _viewZoom = 1;
+    private Microsoft.UI.Dispatching.DispatcherQueueTimer? _zoomLogTimer;
+    private int _zoomSteps;
+    private DocumentPage? _dragPage;
+    private int _dragFrom = -1;
 
     private static readonly ILogger Log = AppLog.For(nameof(ScanPage));
 
@@ -53,7 +58,7 @@ public sealed partial class ScanPage : Page
     {
         ViewModel = App.Services.GetRequiredService<ScanViewModel>();
         InitializeComponent();
-        Log.Debug("ScanPage initialisée");
+        Log.Evt(LogEvents.Navigate, LogCategories.Ui, "init").Debug("ScanPage initialisée");
         ViewModel.PropertyChanged += (_, args) =>
         {
             if (args.PropertyName is nameof(ScanViewModel.SelectedDpi) or nameof(ScanViewModel.ResolutionChoices))
@@ -114,7 +119,7 @@ public sealed partial class ScanPage : Page
     protected override async void OnNavigatedTo(NavigationEventArgs e)
     {
         base.OnNavigatedTo(e);
-        Log.Debug("ScanPage navigation — appareils {Count}", ViewModel.Devices.Count);
+        Log.Evt(LogEvents.Navigate, LogCategories.Ui, "ok").Debug("ScanPage navigation — appareils {Count}", ViewModel.Devices.Count);
         if (ViewModel.Devices.Count == 0)
         {
             await ViewModel.InitializeAsync();
@@ -212,8 +217,34 @@ public sealed partial class ScanPage : Page
         var newLeft = Math.Max(0, (PageHost.Width - PageBox.Width) / 2);
         var newTop = Math.Max(0, (PageHost.Height - PageBox.Height) / 2);
         PageView.ChangeView(newLeft + (relX * PageBox.Width) - pointer.X, newTop + (relY * PageBox.Height) - pointer.Y, null, true);
-        Log.Debug("Aperçu zoom {Zoom}", _viewZoom.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture));
+        NoteZoomStep();
         e.Handled = true;
+    }
+
+    /// <summary>
+    /// Une ligne DEBUG par geste de zoom (après 500 ms sans cran), avec le nombre de crans :
+    /// jamais une ligne par cran de molette.
+    /// </summary>
+    private void NoteZoomStep()
+    {
+        _zoomSteps++;
+        if (_zoomLogTimer is null)
+        {
+            _zoomLogTimer = DispatcherQueue.CreateTimer();
+            _zoomLogTimer.Interval = TimeSpan.FromMilliseconds(500);
+            _zoomLogTimer.IsRepeating = false;
+            _zoomLogTimer.Tick += (_, _) =>
+            {
+                Log.Evt(LogEvents.ViewZoom, LogCategories.Ui, "zoom").Debug(
+                    "Aperçu zoom {Zoom} ({Steps} cran(s))",
+                    _viewZoom.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture),
+                    _zoomSteps);
+                _zoomSteps = 0;
+            };
+        }
+
+        _zoomLogTimer.Stop();
+        _zoomLogTimer.Start();
     }
 
     /// <summary>Tant que le clic molette est maintenu, toute la page suit la souris. Au relâchement, ça s'arrête.</summary>
@@ -270,7 +301,7 @@ public sealed partial class ScanPage : Page
     {
         _panView = false;
         PageHost.ReleasePointerCapture(e.Pointer);
-        Log.Debug(
+        Log.Evt(LogEvents.ViewZoom, LogCategories.Ui, "deplacement").Debug(
             "Aperçu déplacé, défilement {X},{Y}",
             PageView.HorizontalOffset.ToString("0", System.Globalization.CultureInfo.InvariantCulture),
             PageView.VerticalOffset.ToString("0", System.Globalization.CultureInfo.InvariantCulture));
@@ -332,6 +363,11 @@ public sealed partial class ScanPage : Page
 
         _wheelDrag = false;
         AngleWheel.ReleasePointerCapture(e.Pointer);
+        // Une ligne par geste de roue, au relâchement ou à la perte de la capture (Alt+Tab),
+        // jamais une par mouvement de souris. _wheelDrag déjà à false : pas de seconde ligne.
+        Log.Evt(LogEvents.PageEdit, LogCategories.Usage, "angle").Information(
+            "Angle image {Degrees}°, format inchangé",
+            ViewModel.RotationDegrees.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture));
     }
 
     private void DrawWheel()
@@ -391,8 +427,8 @@ public sealed partial class ScanPage : Page
             return;
         }
 
-        Log.Debug("Affichage page {File} {W}x{H}", Path.GetFileName(page.JpegPath), page.PixelWidth, page.PixelHeight);
-        Log.Debug(
+        Log.Evt(LogEvents.PageDisplay, LogCategories.Ui, "affichage").Debug("Affichage page {File} {W}x{H}", Path.GetFileName(page.JpegPath), page.PixelWidth, page.PixelHeight);
+        Log.Evt(LogEvents.PageDisplay, LogCategories.Ui, "etat").Debug(
             "État page {File} : quart {Quarter}, skew {Skew}°, zoom {Zoom}, quart sélection {FrameTurns}, cadre plein {Full}",
             Path.GetFileName(page.JpegPath),
             page.QuarterTurns,
@@ -437,8 +473,10 @@ public sealed partial class ScanPage : Page
             ZoomImage.Source = source;
             PlaceCrop();
         }
-        catch (Exception)
+        catch (Exception exception)
         {
+            // Décodage plein écran impossible : repli sur l'aperçu basse définition déjà chargé.
+            Log.Evt(LogEvents.PageDisplay, LogCategories.Ui, "repli").Warning(exception, "Aperçu de la page : décodage impossible, image réduite affichée");
             if (generation != _previewGeneration || !ReferenceEquals(ViewModel.SelectedPage, page))
             {
                 return;
@@ -475,6 +513,39 @@ public sealed partial class ScanPage : Page
         ZoomHost.Visibility = Microsoft.UI.Xaml.Visibility.Collapsed;
     }
 
+    private void PageList_DragItemsStarting(object sender, DragItemsStartingEventArgs e)
+    {
+        _dragPage = e.Items.Count > 0 ? e.Items[0] as DocumentPage : null;
+        _dragFrom = _dragPage is null ? -1 : ViewModel.Pages.IndexOf(_dragPage);
+    }
+
+    /// <summary>
+    /// Une ligne par glisser-déposer d'une page (au lâcher), avec les positions de départ et d'arrivée, sans contenu.
+    /// INFO quand l'ordre du PDF change ; DEBUG si la page revient à sa place.
+    /// </summary>
+    private void PageList_DragItemsCompleted(ListViewBase sender, DragItemsCompletedEventArgs args)
+    {
+        var page = _dragPage;
+        var from = _dragFrom;
+        _dragPage = null;
+        _dragFrom = -1;
+        if (page is null)
+        {
+            return;
+        }
+
+        var to = ViewModel.Pages.IndexOf(page);
+        if (from < 0 || to < 0 || from == to)
+        {
+            Log.Evt(LogEvents.PageEdit, LogCategories.Usage, "ordre").Debug(
+                "Glisser-déposer d'une page sans changement d'ordre ({Pages} page(s))", ViewModel.Pages.Count);
+            return;
+        }
+
+        Log.Evt(LogEvents.PageEdit, LogCategories.Usage, "ordre").Information(
+            "Page déplacée de la position {From} à la position {To} sur {Pages}", from + 1, to + 1, ViewModel.Pages.Count);
+    }
+
     private void ZoomSlider_ValueChanged(object sender, Microsoft.UI.Xaml.Controls.Primitives.RangeBaseValueChangedEventArgs e)
     {
         if (!_zoomReady || Math.Abs(ViewModel.Zoom - e.NewValue) < 0.0001)
@@ -482,6 +553,7 @@ public sealed partial class ScanPage : Page
             return;
         }
 
+        // La ligne de journal (une par geste) est écrite par ScanViewModel.OnZoomChanged.
         ViewModel.Zoom = e.NewValue;
     }
 
@@ -612,8 +684,17 @@ public sealed partial class ScanPage : Page
 
     private void Stage_PointerReleased(object sender, PointerRoutedEventArgs e)
     {
+        var page = _mode == DragMode.Move ? ViewModel.SelectedPage : null;
         _mode = DragMode.None;
         Stage.ReleasePointerCapture(e.Pointer);
+        if (page is not null)
+        {
+            // Une ligne par geste (au relâchement), jamais une par mouvement de souris.
+            Log.Evt(LogEvents.PageEdit, LogCategories.Usage, "deplacement").Debug(
+                "Image déplacée sur la page, décalage {OffsetX} x {OffsetY}",
+                page.ImageOffsetX.ToString("0.000", System.Globalization.CultureInfo.InvariantCulture),
+                page.ImageOffsetY.ToString("0.000", System.Globalization.CultureInfo.InvariantCulture));
+        }
     }
 
     private async void Recognize_Click(object sender, RoutedEventArgs e)
@@ -625,6 +706,9 @@ public sealed partial class ScanPage : Page
 
         if (!PageOcr.LanguageReady())
         {
+            // Une ligne par clic (action de l'utilisateur), sans chemin.
+            Log.Evt(LogEvents.Ocr, LogCategories.Ocr, "absent")
+                .Warning("Reconnaissance impossible : français Tesseract introuvable");
             ViewModel.Warning = "Le français Tesseract est introuvable. Le PDF sera enregistré sans texte.";
             return;
         }
@@ -677,7 +761,7 @@ public sealed partial class ScanPage : Page
         }
         catch (Exception exception)
         {
-            Log.Debug(exception, "Fermeture de la fenêtre de reconnaissance");
+            Log.Evt(LogEvents.Ocr, LogCategories.Ui, "dialogue").Debug(exception, "Fermeture de la fenêtre de reconnaissance");
         }
     }
 
@@ -688,7 +772,7 @@ public sealed partial class ScanPage : Page
         var changes = page.Frame.ChangesPixels(page.FrameTurns, page.Zoom);
         if (changes || !page.IsFullFrame || page.Words.Count == 0)
         {
-            Log.Debug(
+            Log.Evt(LogEvents.PageDisplay, LogCategories.Ui, "surlignage-masque").Debug(
                 "Surlignages masqués : modifié {Changes}, plein {Full}, mots {Words}",
                 changes,
                 page.IsFullFrame,
@@ -696,7 +780,7 @@ public sealed partial class ScanPage : Page
             return;
         }
 
-        Log.Debug("Surlignages : {Count} mot(s) dessinés", page.Words.Count);
+        Log.Evt(LogEvents.PageDisplay, LogCategories.Ui, "surlignage").Debug("Surlignages : {Count} mot(s) dessinés", page.Words.Count);
 
         var sheet = IsoA4.SheetPixels((page.QuarterTurns & 1) == 1, PagePreview.MaxEdge);
         var image = IsoA4.ImageDisplay(page.PixelWidth, page.PixelHeight, page.DpiX, page.DpiY, PagePreview.MaxEdge);

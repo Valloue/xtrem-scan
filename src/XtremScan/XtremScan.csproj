@@ -57,9 +57,6 @@
     <PackageReference Include="Microsoft.Extensions.DependencyInjection" Version="8.0.1" />
     <PackageReference Include="Microsoft.Extensions.Logging" Version="8.0.1" />
     <PackageReference Include="Serilog.Extensions.Logging" Version="8.0.0" />
-    <!-- Ancien journal configuré à la main (App.xaml.cs) : retiré au lot D3 de la grosse mise à jour (Q6). -->
-    <PackageReference Include="Serilog" Version="4.2.0" />
-    <PackageReference Include="Serilog.Sinks.File" Version="6.0.0" />
     <!-- OCR local (D-SCAN-OCR) -->
     <PackageReference Include="Tesseract" Version="5.2.0" />
   </ItemGroup>

@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Runtime.InteropServices;
 using Microsoft.CSharp.RuntimeBinder;
 using Microsoft.Extensions.Logging;
+using Xtrem.Logging;
 using XtremScan.Scanning;
 
 namespace XtremScan.Services;
@@ -85,7 +86,8 @@ public sealed class WiaScannerService : IScannerService, IDisposable
                 devices.Add(new ScannerDevice { Id = id, Name = name });
             }
 
-            _logger.LogInformation("Scanners WIA trouvés : {Count}", devices.Count);
+            _logger.LogEvt(LogLevel.Debug, LogEvents.DeviceList, LogCategories.Scan, "ok",
+                "Scanners WIA trouvés : {Count}", devices.Count);
             return devices;
         }
         finally
@@ -136,7 +138,8 @@ public sealed class WiaScannerService : IScannerService, IDisposable
             var vertical = ReadAxis(itemProperties, IpsYRes);
             if (horizontal is null || vertical is null)
             {
-                _logger.LogWarning("Source {Source} sans résolution lisible sur {Device}", source.Label, deviceId);
+                _logger.LogEvt(LogLevel.Warning, LogEvents.CapabilitySource, LogCategories.Scan, "sans-resolution",
+                    "Source {Source} sans résolution lisible sur {Device}", source.Label, deviceId);
                 continue;
             }
 
@@ -152,7 +155,7 @@ public sealed class WiaScannerService : IScannerService, IDisposable
                 BitDepths = ReadNamed(itemProperties, IpaDepth, static depth => depth + " bits"),
                 Formats = ReadFormats(itemProperties),
             });
-            _logger.LogInformation(
+            _logger.LogEvt(LogLevel.Debug, LogEvents.CapabilitySource, LogCategories.Scan, "ok",
                 "Source {Source} : {MinX}-{MaxX} dpi horizontal, {MinY}-{MaxY} dpi vertical",
                 source.Label,
                 horizontal.Minimum,
@@ -214,8 +217,8 @@ public sealed class WiaScannerService : IScannerService, IDisposable
         Directory.CreateDirectory(request.OutputDirectory);
         var path = Path.Combine(request.OutputDirectory, ScanFileNames.Build(request.Preview, format.Extension));
 
-        _logger.LogInformation(
-            "Acquisition {Mode} {DpiX}x{DpiY} vers {Extension}",
+        _logger.LogEvt(LogLevel.Debug, LogEvents.WiaTransfer, LogCategories.Scan, "debut",
+            "Acquisition WIA {Mode} {DpiX}x{DpiY} vers {Extension}",
             request.Preview ? "aperçu" : "scan",
             request.DpiX,
             request.DpiY,
@@ -231,14 +234,16 @@ public sealed class WiaScannerService : IScannerService, IDisposable
         }
         catch (COMException exception)
         {
-            _logger.LogError(exception, "Transfert WIA refusé");
+            _logger.LogEvt(LogLevel.Error, exception, LogEvents.WiaTransfer, LogCategories.Scan, "refuse",
+                "Transfert WIA refusé");
             throw new InvalidOperationException("Le pilote a refusé l'acquisition à cette résolution.", exception);
         }
 
         image.SaveFile(path);
         request.Progress?.Report(100);
         var fileDpi = ImageHeaderDpi.TryRead(path);
-        _logger.LogInformation("Fichier écrit, dpi d'en-tête : {Dpi}", fileDpi);
+        _logger.LogEvt(LogLevel.Debug, LogEvents.AcquireFile, LogCategories.Scan, "ok",
+            "Fichier WIA écrit, dpi d'en-tête : {Dpi}", fileDpi);
         return new ScanResult
         {
             FilePath = path,
@@ -269,6 +274,8 @@ public sealed class WiaScannerService : IScannerService, IDisposable
         }
         catch (Exception exception) when (exception is ArgumentException or InvalidComObjectException)
         {
+            // Ignoré exprès, sans ligne : l'objet n'est pas (ou plus) un objet COM, il n'y a rien à libérer.
+            // Aucune ressource ne reste ; une ligne à chaque libération serait du bruit (Journalisation.md § Niveaux).
         }
     }
 

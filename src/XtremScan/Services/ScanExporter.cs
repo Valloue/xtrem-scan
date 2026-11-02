@@ -1,6 +1,7 @@
 using System.Runtime.InteropServices.WindowsRuntime;
 using Windows.Graphics.Imaging;
 using Windows.Storage.Streams;
+using Xtrem.Logging;
 using XtremScan.Scanning;
 
 namespace XtremScan.Services;
@@ -14,7 +15,7 @@ public static class ScanExporter
 
     public static async Task ExportAsync(string jpegPath, string destinationPath, string formatId, int fallbackDpiX, int fallbackDpiY)
     {
-        AppLog.For(nameof(ScanExporter)).Information(
+        AppLog.For(nameof(ScanExporter)).Evt(LogEvents.Export, LogCategories.Scan, "debut").Debug(
             "Export {Format} : {Source} → {Destination}",
             formatId,
             Path.GetFileName(jpegPath),

@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Xtrem.Logging;
 using XtremScan.Services;
 
 namespace XtremScan.Services;
@@ -61,18 +62,18 @@ public static class DraftStore
         {
             if (!File.Exists(FilePath))
             {
-                AppLog.For(nameof(DraftStore)).Debug("Brouillon : aucun fichier de session");
+                AppLog.For(nameof(DraftStore)).Evt(LogEvents.Draft, LogCategories.Document, "absent").Debug("Brouillon : aucun fichier de session");
                 return [];
             }
 
             var pages = JsonSerializer.Deserialize<List<DraftPage>>(File.ReadAllText(FilePath)) ?? [];
             var kept = pages.Where(page => !string.IsNullOrWhiteSpace(page.File) && File.Exists(Path.Combine(AppPaths.Document, page.File))).ToList();
-            AppLog.For(nameof(DraftStore)).Information("Brouillon chargé : {Count} page(s) sur {Total}", kept.Count, pages.Count);
+            AppLog.For(nameof(DraftStore)).Evt(LogEvents.Draft, LogCategories.Document, "charge").Information("Brouillon chargé : {Count} page(s) sur {Total}", kept.Count, pages.Count);
             return kept;
         }
         catch (Exception exception) when (exception is IOException or JsonException or UnauthorizedAccessException)
         {
-            AppLog.For(nameof(DraftStore)).Warning(exception, "Brouillon illisible");
+            AppLog.For(nameof(DraftStore)).Evt(LogEvents.Draft, LogCategories.Document, "illisible").Warning(exception, "Brouillon illisible");
             return [];
         }
     }
@@ -84,7 +85,7 @@ public static class DraftStore
         var temporary = FilePath + ".tmp";
         File.WriteAllText(temporary, json);
         File.Move(temporary, FilePath, overwrite: true);
-        AppLog.For(nameof(DraftStore)).Debug("Brouillon enregistré : {Count} page(s)", pages.Count);
+        AppLog.For(nameof(DraftStore)).Evt(LogEvents.Draft, LogCategories.Document, "ecrit").Debug("Brouillon enregistré : {Count} page(s)", pages.Count);
     }
 
     public static void Delete()
@@ -94,11 +95,13 @@ public static class DraftStore
             if (File.Exists(FilePath))
             {
                 File.Delete(FilePath);
-                AppLog.For(nameof(DraftStore)).Information("Brouillon supprimé");
+                AppLog.For(nameof(DraftStore)).Evt(LogEvents.Draft, LogCategories.Document, "supprime").Debug("Brouillon supprimé");
             }
         }
-        catch (IOException)
+        catch (IOException exception)
         {
+            AppLog.For(nameof(DraftStore)).Evt(LogEvents.Draft, LogCategories.Document, "echec")
+                .Warning(exception, "Brouillon impossible à supprimer");
         }
     }
 }

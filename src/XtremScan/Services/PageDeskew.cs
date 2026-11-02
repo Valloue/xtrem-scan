@@ -1,6 +1,7 @@
 using System.Runtime.InteropServices.WindowsRuntime;
 using Windows.Graphics.Imaging;
 using Windows.Storage.Streams;
+using Xtrem.Logging;
 using XtremScan.Scanning;
 
 namespace XtremScan.Services;
@@ -22,7 +23,7 @@ public static class PageDeskew
             var suggestion = await SuggestByOcrAsync(path);
             if (suggestion is not null)
             {
-                Log.Information(
+                Log.Evt(LogEvents.OrientationEstimate, LogCategories.Document, "ocr").Debug(
                     "Orientation OCR {File} → quart {Quarter}, inclinaison {Skew}°",
                     file,
                     suggestion.Value.QuarterTurns,
@@ -39,7 +40,7 @@ public static class PageDeskew
             fine = orientation.SkewDegrees;
         }
 
-        Log.Information(
+        Log.Evt(LogEvents.OrientationEstimate, LogCategories.Document, "encre").Debug(
             "Orientation encre {File} → quart {Quarter}, inclinaison {Skew}°",
             file,
             orientation.QuarterTurns,
@@ -64,7 +65,7 @@ public static class PageDeskew
         var fromRules = PageSkew.SuggestSkew(ink, shown.Width, shown.Height, 0);
         if (!PageOcr.LanguageReady())
         {
-            Log.Information(
+            Log.Evt(LogEvents.OrientationEstimate, LogCategories.Document, "reste-encre").Debug(
                 "Reste {File} quart {Quarter}, angle affiché {Shown}° → {Skew}° (encre seule)",
                 file,
                 quarterTurns,
@@ -76,7 +77,7 @@ public static class PageDeskew
         var fromText = await SuggestSkewOnShownAsync(shown.Pixels, shown.Width, shown.Height);
         if (fromText is null || Math.Abs(Math.Abs(fromText.Value) - PageSkew.MaxFineDegrees) <= 0.25)
         {
-            Log.Information(
+            Log.Evt(LogEvents.OrientationEstimate, LogCategories.Document, "reste-filet").Debug(
                 "Reste {File} quart {Quarter}, angle affiché {Shown}° → {Skew}° (filet ; OCR {Ocr})",
                 file,
                 quarterTurns,
@@ -87,7 +88,7 @@ public static class PageDeskew
         }
 
         var chosen = Math.Abs(fromText.Value - fromRules) <= 1.2 ? fromText.Value : fromRules;
-        Log.Information(
+        Log.Evt(LogEvents.OrientationEstimate, LogCategories.Document, "reste-ocr").Debug(
             "Reste {File} quart {Quarter}, angle affiché {Shown}° → {Skew}° (OCR {Ocr}, filet {Rules})",
             file,
             quarterTurns,

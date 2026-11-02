@@ -1,41 +1,101 @@
+using System.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.UI.Xaml;
 using Serilog;
+using Xtrem.Logging;
 using XtremScan.Services;
 using XtremScan.ViewModels;
 
 namespace XtremScan;
 
+/// <summary>
+/// Point d'entrée : journal (module Xtrem.Logging) AVANT tout le reste, DI, fenêtre principale,
+/// accroche de fin de session Windows, fermeture qualifiée (raison écrite au journal).
+/// </summary>
+/// <remarks>
+/// Grosse mise à jour, lot D3 : seul le journal est branché ici. L'arrêt passe encore par <see cref="Stop"/> ;
+/// <c>AppLifetime</c> (référence Commun) le remplace au lot D6, la télémétrie (options <c>Telemetry</c>) arrive au lot D7.
+/// </remarks>
 public partial class App : Application
 {
+    // Chronomètre de démarrage : lancé au chargement du type App, donc avant le constructeur.
+    private static readonly Stopwatch _startup = Stopwatch.StartNew();
+
+    private readonly LoggingHost _host;
+    private readonly ServiceProvider _services;
+    private readonly ILogger<App> _logger;
+    private HostShutdownHook? _shutdownHook;
+    private volatile bool _windowsSessionEnding;
+    private int _stopped;
+
+    /// <summary>Conteneur de services (les pages y prennent leur ViewModel).</summary>
     public static IServiceProvider Services { get; private set; } = null!;
 
+    /// <summary>Fenêtre principale (sélecteur de dossier, dialogues).</summary>
     public static Window MainWindow { get; private set; } = null!;
 
     public App()
     {
-        InitializeComponent();
+        // 0. DllImport de l'app (cfgmgr32) : toujours depuis System32, jamais le dossier de l'exe.
+        NativeLibraryPolicy.Install(typeof(App).Assembly);
+
+        // 1. Journal en premier : un échec plus loin est déjà tracé.
+        _host = XtremLog.Initialize(new XtremLogOptions
+        {
+            AppName = "XtremScan",
+            EventPrefix = LogEvents.Prefix,
+        });
+        CrashHandlers.Install(_host);
+        _host.Session.Open();
         UnhandledException += OnUnhandledException;
+
+        // 2. Services.
+        _services = ConfigureServices(_host);
+        Services = _services;
+        _logger = _services.GetRequiredService<ILogger<App>>();
+
+        InitializeComponent();
     }
 
     protected override void OnLaunched(LaunchActivatedEventArgs args)
     {
-        AppPaths.EnsureDirectories();
-        Log.Logger = new LoggerConfiguration()
-            .MinimumLevel.Debug()
-            .WriteTo.File(
-                Path.Combine(AppPaths.Logs, "xtremscan-.log"),
-                rollingInterval: RollingInterval.Day,
-                retainedFileCountLimit: 14)
-            .CreateLogger();
+        try
+        {
+            var window = new MainWindow();
+            MainWindow = window;
+            window.Closed += OnMainWindowClosed;
+            window.Activate();
 
+            AttachShutdownHook(WinRT.Interop.WindowNative.GetWindowHandle(window));
+
+            // Durée à la milliseconde depuis la construction de App (Process.StartTime n'a qu'une précision à la seconde).
+            var startupMs = _startup.ElapsedMilliseconds;
+            _logger.LogEvt(LogLevel.Information, LogEvents.AppStart, LogCategories.App, "ok",
+                "Fenêtre principale affichée en {DurationMs} ms", startupMs);
+        }
+        catch (Exception ex)
+        {
+            // Fenêtre principale impossible : FATAL (CRASH-UI) puis arrêt qualifié « erreur ».
+            CrashHandlers.HandleUiException(_host, ex, appContinues: false);
+            Shutdown("erreur", 1);
+        }
+    }
+
+    private static ServiceProvider ConfigureServices(LoggingHost host)
+    {
         var services = new ServiceCollection();
+
+        // ILogger<T> → Serilog du module. Filtrage par host.LevelSwitch uniquement (d'où Trace ici).
         services.AddLogging(builder =>
         {
             builder.ClearProviders();
-            builder.AddSerilog(dispose: true);
+            builder.SetMinimumLevel(LogLevel.Trace);
+            builder.AddSerilog(host.Logger, dispose: false);
         });
+        services.AddSingleton(host);
+        services.AddSingleton(host.Build);
+
         services.AddSingleton<ISettingsService, SettingsService>();
         services.AddSingleton<WiaScannerService>();
         services.AddSingleton<BrotherScanClient>();
@@ -43,17 +103,74 @@ public partial class App : Application
         services.AddSingleton<IScannerService, ScannerService>();
         services.AddSingleton<ScanViewModel>();
         services.AddSingleton<AboutViewModel>();
-        Services = services.BuildServiceProvider();
 
-        Log.Information("Xtrem Scan démarré");
-        MainWindow = new MainWindow();
-        MainWindow.Activate();
-        Log.Debug("MainWindow activée");
+        return services.BuildServiceProvider(new ServiceProviderOptions { ValidateOnBuild = true, ValidateScopes = true });
     }
 
-    private void OnUnhandledException(object sender, Microsoft.UI.Xaml.UnhandledExceptionEventArgs args)
+    private void AttachShutdownHook(IntPtr hwnd)
     {
-        Log.Error(args.Exception, "Exception d'interface non gérée");
-        args.Handled = true;
+        // WM_ENDSESSION n'arrive que sur une fenêtre de niveau supérieur : la fenêtre principale.
+        _shutdownHook = HostShutdownHook.TryAttach(hwnd, () =>
+        {
+            _windowsSessionEnding = true;
+            _host.Session.NoteWindowsSessionEnding();
+        }, () =>
+        {
+            // Fermeture demandée par un installeur (Restart Manager, ENDSESSION_CLOSEAPP) : arrêt qualifié
+            // « mise-a-jour » (journal fermé), pas une fin de session Windows.
+            _logger.LogEvt(LogLevel.Information, LogEvents.AppClose, LogCategories.App, "mise-a-jour",
+                "Fermeture demandée par l'installeur de mise à jour");
+            Shutdown("mise-a-jour");
+        });
+        if (_shutdownHook is null)
+        {
+            NativeCalls.LogFailure(
+                _host.Logger.Evt(LogEvents.ShutdownHook, LogCategories.App, "degrade"),
+                "SetWindowSubclass",
+                setsLastError: true);
+        }
+    }
+
+    private void OnMainWindowClosed(object sender, WindowEventArgs args)
+    {
+        var reason = _windowsSessionEnding ? "windows" : "utilisateur";
+        _logger.LogEvt(LogLevel.Information, LogEvents.AppClose, LogCategories.App, reason,
+            "Fermeture de la fenêtre principale ({ShutdownReason})", reason);
+
+        // Journal fermé (LIFE-002 avec la raison) ; le process se termine ensuite tout seul.
+        Stop(reason);
+    }
+
+    /// <summary>Arrêt propre puis sortie du process (installeur, erreur au démarrage).</summary>
+    private void Shutdown(string reason, int exitCode = 0)
+    {
+        Stop(reason, exitCode);
+        Environment.Exit(exitCode);
+    }
+
+    /// <summary>Arrêt propre SANS quitter le process. Idempotent : un second appel ne fait rien.</summary>
+    private void Stop(string reason, int exitCode = 0)
+    {
+        if (Interlocked.Exchange(ref _stopped, 1) == 1)
+            return;
+
+        try
+        {
+            _shutdownHook?.Dispose();
+        }
+        catch (Exception ex)
+        {
+            _logger.LogEvt(LogLevel.Warning, ex, LogEvents.AppClose, LogCategories.App, "degrade",
+                "Arrêt du service {Service} en échec, fermeture poursuivie", "accroche fin de session");
+        }
+
+        _host.Close(reason, exitCode);
+    }
+
+    private void OnUnhandledException(object sender, Microsoft.UI.Xaml.UnhandledExceptionEventArgs e)
+    {
+        // Exception UI interceptée : ERROR (Handled=true), l'app continue.
+        CrashHandlers.HandleUiException(_host, e.Exception, appContinues: true);
+        e.Handled = true;
     }
 }

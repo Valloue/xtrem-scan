@@ -54,8 +54,14 @@ public static class NativeLibraryPolicy
         if (name is null)
             return IntPtr.Zero;
 
-        // Nom simple + LOAD_LIBRARY_SEARCH_SYSTEM32 : KnownDLLs et WinSxS respectés (comctl32 v6 du manifeste de l'app),
-        // là où un chemin complet chargerait une deuxième copie de comctl32 ou de gdiplus.
+        // Nom simple + LOAD_LIBRARY_SEARCH_SYSTEM32 : KnownDLLs et redirection WinSxS du contexte d'activation actif
+        // respectés, là où un chemin complet contournerait cette redirection. Même résultat que la recherche par défaut
+        // de .NET pour comctl32 : le manifeste du modèle (app.manifest) ne déclare pas Common-Controls 6, donc
+        // comctl32 se résout en 5.82 (copie WinSxS), comme sans résolveur. WinUI 3 charge de son côté sa 6.0 (manifeste
+        // de ses DLL) : deux copies dans le processus, voulues par Windows. Leurs sous-classements sont indépendants
+        // (propriétés de fenêtre « CC32SubclassInfo » et « UxSubclassInfo », vues par un programme d'essai) : la 5.82 de
+        // HostShutdownHook se pose au-dessus de la chaîne de WinUI (6.0) sans la toucher. 2026-11-02, module 1.4.1 :
+        // accroche, WM_ENDSESSION simulé, défilement et fermeture contrôlés dans une app, sans conflit.
         var handle = LoadLibraryExW.Value(name, IntPtr.Zero, LoadLibrarySearchSystem32);
         if (handle != IntPtr.Zero)
             return handle;

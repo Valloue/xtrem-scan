@@ -1,4 +1,5 @@
 using Microsoft.Extensions.Logging;
+using Xtrem.Logging;
 using XtremScan.Scanning;
 
 namespace XtremScan.Services;
@@ -45,12 +46,10 @@ public sealed class ScannerService : IScannerService
             }
             catch (Exception exception)
             {
-                _logger.LogWarning(exception, "Le port Brother de {Host} n'a pas répondu, WIA est conservé", host);
+                // ID WIA seulement, jamais l'IP (Q-1) ; le message de connexion est déjà sans adresse (BrotherScanClient).
+                _logger.LogEvt(LogLevel.Warning, exception, LogEvents.BrotherProbe, LogCategories.Scan, "repli-wia",
+                    "Le port Brother de {Device} n'a pas répondu, WIA est conservé", deviceId);
             }
-        }
-        else
-        {
-            _logger.LogInformation("Pas d'adresse réseau pour {Device}", deviceId);
         }
 
         var wia = await _wia.ReadCapabilitiesAsync(deviceId);
@@ -72,7 +71,7 @@ public sealed class ScannerService : IScannerService
         }
 
         _hosts[deviceId] = profile.Host;
-        _logger.LogInformation(
+        _logger.LogEvt(LogLevel.Debug, LogEvents.BrotherProbe, LogCategories.Scan, "brother",
             "Scanner {Device} : WIA {WiaX}x{WiaY} dpi, port Brother {MaxX}x{MaxY} dpi",
             deviceId,
             wiaX,
@@ -108,9 +107,11 @@ public sealed class ScannerService : IScannerService
             {
                 PdfJpegWriter.Write(scanned.FilePath, pdfPath, request.DpiX, request.DpiY);
             }
-            catch
+            catch (Exception exception)
             {
                 TryDelete(pdfPath);
+                _logger.LogEvt(LogLevel.Error, exception, LogEvents.Export, LogCategories.Scan, "echec",
+                    "Page PDF impossible à écrire depuis le JPEG WIA");
                 throw;
             }
 
@@ -167,8 +168,11 @@ public sealed class ScannerService : IScannerService
                 File.Delete(path);
             }
         }
-        catch (IOException)
+        catch (IOException exception)
         {
+            // Méthode statique : journal du module par AppLog, sans chemin. Le fichier reste ; la suite continue.
+            AppLog.For(nameof(ScannerService)).Evt(LogEvents.Export, LogCategories.Scan, "fichier-garde")
+                .Warning(exception, "Fichier partiel impossible à supprimer");
         }
     }
 
@@ -177,15 +181,15 @@ public sealed class ScannerService : IScannerService
         var name = _devices.FirstOrDefault(device => device.Id == deviceId)?.Name;
         if (string.IsNullOrWhiteSpace(name))
         {
+            _logger.LogEvt(LogLevel.Debug, LogEvents.DeviceAddress, LogCategories.Scan, "sans-nom",
+                "Adresse réseau de {Device} : nom WIA absent", deviceId);
             return null;
         }
 
         var host = _addresses.TryResolve(name);
-        if (host is null)
-        {
-            _logger.LogInformation("Pas d'adresse réseau pour {Name}", name);
-        }
-
+        // ID WIA seulement : ni l'IP (Q-1), ni le nom affiché (il peut porter l'adresse MAC).
+        _logger.LogEvt(LogLevel.Debug, LogEvents.DeviceAddress, LogCategories.Scan, host is null ? "absente" : "trouvee",
+            "Adresse réseau de {Device} : trouvée {Found}", deviceId, host is not null);
         return host;
     }
 }

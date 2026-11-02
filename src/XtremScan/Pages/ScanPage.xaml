@@ -247,6 +247,7 @@
                             PointerMoved="Wheel_PointerMoved"
                             PointerReleased="Wheel_PointerReleased"
                             PointerCanceled="Wheel_PointerReleased"
+                            PointerCaptureLost="Wheel_PointerReleased"
                             SizeChanged="Wheel_SizeChanged" />
                     </StackPanel>
                     <Button
@@ -266,6 +267,8 @@
                     CanDragItems="True"
                     CanReorderItems="True"
                     AllowDrop="True"
+                    DragItemsStarting="PageList_DragItemsStarting"
+                    DragItemsCompleted="PageList_DragItemsCompleted"
                     ItemsSource="{x:Bind ViewModel.Pages, Mode=OneWay}"
                     SelectedItem="{x:Bind ViewModel.SelectedPage, Mode=TwoWay}"
                     ScrollViewer.HorizontalScrollBarVisibility="Auto"

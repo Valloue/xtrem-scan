@@ -6,6 +6,7 @@ using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 using Windows.Storage.Pickers;
 using WinRT.Interop;
+using Xtrem.Logging;
 using XtremScan.Scanning;
 using XtremScan.Services;
 
@@ -22,6 +23,8 @@ public partial class ScanViewModel : ObservableObject
     private bool _loadingDraft;
     private bool _publishingRotation;
     private bool _syncingZoom;
+    private Microsoft.UI.Dispatching.DispatcherQueueTimer? _zoomLogTimer;
+    private double _zoomPending = 1;
     private int _progressEpoch;
     private int _dpiX;
     private int _dpiY;
@@ -136,11 +139,15 @@ public partial class ScanViewModel : ObservableObject
             return;
         }
 
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        _logger.LogEvt(LogLevel.Debug, LogEvents.DeviceList, LogCategories.Usage, "debut", "Actualisation des scanners");
         try
         {
             IsBusy = true;
             Error = null;
             var devices = await _scanner.ListDevicesAsync();
+            _logger.LogEvt(LogLevel.Information, LogEvents.DeviceList, LogCategories.Usage, devices.Count == 0 ? "aucun" : "ok",
+                "Scanners trouvés : {Count} en {DurationMs} ms", devices.Count, clock.ElapsedMilliseconds);
             Devices = devices;
             OnPropertyChanged(nameof(Devices));
             var preferred = devices.FirstOrDefault(device => device.Id == _settings.LastDeviceId) ?? devices.FirstOrDefault();
@@ -157,7 +164,8 @@ public partial class ScanViewModel : ObservableObject
         }
         catch (Exception exception)
         {
-            _logger.LogError(exception, "Liste des scanners impossible");
+            _logger.LogEvt(LogLevel.Error, exception, LogEvents.DeviceList, LogCategories.Usage, "echec",
+                "Liste des scanners impossible");
             Error = "Impossible de lister les scanners.";
         }
         finally
@@ -180,6 +188,9 @@ public partial class ScanViewModel : ObservableObject
             return;
         }
 
+        // ID WIA seulement (ni nom affiché, ni adresse).
+        _logger.LogEvt(LogLevel.Information, LogEvents.DeviceSelect, LogCategories.Usage, "ok",
+            "Scanner choisi : {Device}", value.Id);
         _settings.LastDeviceId = value.Id;
         _ = LoadSourcesAsync(value.Id);
     }
@@ -191,6 +202,8 @@ public partial class ScanViewModel : ObservableObject
             return;
         }
 
+        _logger.LogEvt(LogLevel.Debug, LogEvents.ScanSetting, LogCategories.Usage, "source",
+            "Source {Source} : {MinX}-{MaxX} dpi", value.Kind.ToString(), value.Horizontal.Minimum, value.Horizontal.Maximum);
         ColorModes = value.ColorModes;
         BitDepths = value.BitDepths;
         Formats = value.Formats;
@@ -234,6 +247,9 @@ public partial class ScanViewModel : ObservableObject
 
         var vertical = ActiveVertical(SelectedSource).Snap(snapped);
         ApplyPair(SelectedSource, snapped, vertical);
+        // DEBUG : la même notification vient aussi du chargement des capacités (pas seulement d'un choix).
+        _logger.LogEvt(LogLevel.Debug, LogEvents.ScanSetting, LogCategories.Usage, "resolution",
+            "Résolution {DpiX}x{DpiY} dpi", _dpiX, _dpiY);
         if (!_applyingSource)
         {
             _settings.LastDpiX = _dpiX;
@@ -264,6 +280,8 @@ public partial class ScanViewModel : ObservableObject
         SelectedDpi = horizontal.Maximum;
         _suppressDpiSync = false;
         ApplyPair(SelectedSource, horizontal.Maximum, vertical.Maximum);
+        _logger.LogEvt(LogLevel.Information, LogEvents.ResolutionMax, LogCategories.Usage, "ok",
+            "Maximum appliqué : {DpiX}x{DpiY} dpi ({Source})", _dpiX, _dpiY, SelectedSource.Kind.ToString());
         _settings.LastDpiX = _dpiX;
         _settings.LastDpiY = _dpiY;
         UpdateSummaries(SelectedSource);
@@ -278,13 +296,23 @@ public partial class ScanViewModel : ObservableObject
 
     private async Task LoadSourcesAsync(string deviceId)
     {
+        var clock = System.Diagnostics.Stopwatch.StartNew();
         try
         {
             IsBusy = true;
             Error = null;
             var sources = await _scanner.ReadCapabilitiesAsync(deviceId);
+            _logger.LogEvt(LogLevel.Information, LogEvents.Capabilities, LogCategories.Scan, "ok",
+                "Capacités lues pour {Device} : {Count} source(s), maximum {MaxX}x{MaxY} dpi en {DurationMs} ms",
+                deviceId,
+                sources.Count,
+                sources.Count == 0 ? 0 : sources.Max(source => source.Horizontal.Maximum),
+                sources.Count == 0 ? 0 : sources.Max(source => source.Vertical.Maximum),
+                clock.ElapsedMilliseconds);
             if (SelectedDevice?.Id != deviceId)
             {
+                _logger.LogEvt(LogLevel.Debug, LogEvents.Capabilities, LogCategories.Scan, "perime",
+                    "Capacités ignorées : un autre scanner a été choisi entre-temps");
                 return;
             }
 
@@ -299,7 +327,8 @@ public partial class ScanViewModel : ObservableObject
         }
         catch (Exception exception)
         {
-            _logger.LogError(exception, "Lecture des capacités impossible");
+            _logger.LogEvt(LogLevel.Error, exception, LogEvents.Capabilities, LogCategories.Scan, "echec",
+                "Lecture des capacités impossible");
             Error = exception is InvalidOperationException ? exception.Message : "Impossible de lire les capacités de ce scanner.";
             Sources = [];
             OnPropertyChanged(nameof(Sources));
@@ -333,6 +362,8 @@ public partial class ScanViewModel : ObservableObject
             var picked = await PickFolderAsync();
             if (string.IsNullOrWhiteSpace(picked))
             {
+                _logger.LogEvt(LogLevel.Debug, LogEvents.Acquire, LogCategories.Usage, "annule",
+                    "Scan annulé : aucun dossier choisi");
                 return;
             }
 
@@ -340,6 +371,16 @@ public partial class ScanViewModel : ObservableObject
         }
 
         var formatId = buildingPdf ? ScanFormats.Jpeg : SelectedFormat?.Id;
+        var mode = preview ? "apercu" : buildingPdf ? "page-pdf" : "scan";
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        // Pas de chemin ni de nom de dossier choisi par l'utilisateur : mode, source, dpi et format seulement.
+        _logger.LogEvt(LogLevel.Information, LogEvents.Acquire, LogCategories.Usage, "debut",
+            "Acquisition demandée : {Mode}, {Source}, {DpiX}x{DpiY} dpi, format {Format}",
+            mode,
+            SelectedSource.Kind.ToString(),
+            _dpiX,
+            _dpiY,
+            formatId ?? "pilote");
         try
         {
             IsBusy = true;
@@ -374,6 +415,13 @@ public partial class ScanViewModel : ObservableObject
             });
 
             _progressEpoch++;
+            _logger.LogEvt(LogLevel.Information, LogEvents.Acquire, LogCategories.Usage, "ok",
+                "Acquisition terminée : {Mode}, demandé {DpiX}x{DpiY}, en-tête du fichier {FileDpi} dpi, en {DurationMs} ms",
+                mode,
+                result.RequestedDpiX,
+                result.RequestedDpiY,
+                result.FileDpi,
+                clock.ElapsedMilliseconds);
             if (buildingPdf)
             {
                 AddPage(result);
@@ -388,7 +436,8 @@ public partial class ScanViewModel : ObservableObject
         catch (Exception exception)
         {
             _progressEpoch++;
-            _logger.LogError(exception, "Acquisition impossible");
+            _logger.LogEvt(LogLevel.Error, exception, LogEvents.Acquire, LogCategories.Usage, "echec",
+                "Acquisition impossible ({Mode}) après {DurationMs} ms", mode, clock.ElapsedMilliseconds);
             Error = exception is InvalidOperationException
                 ? exception.Message
                 : "L'acquisition a échoué. Le détail est dans le journal.";
@@ -420,13 +469,15 @@ public partial class ScanViewModel : ObservableObject
         OnPropertyChanged(nameof(ScanLabel));
         if (!_applyingSource && value is not null)
         {
+            _logger.LogEvt(LogLevel.Information, LogEvents.ScanSetting, LogCategories.Usage, "format",
+                "Format choisi : {Format}", value.Id);
             _settings.LastFormatId = value.Id;
         }
     }
 
     partial void OnSelectedPageChanged(DocumentPage? value)
     {
-        _logger.LogDebug(
+        _logger.LogEvt(LogLevel.Debug, LogEvents.PageDisplay, LogCategories.Document, "selection",
             "Page sélectionnée : {File}, quart {Quarter}, skew {Skew}°",
             value is null ? "aucune" : Path.GetFileName(value.JpegPath),
             value?.QuarterTurns ?? 0,
@@ -455,12 +506,18 @@ public partial class ScanViewModel : ObservableObject
             return;
         }
 
+        var withText = Pages.Count(page => page.Runs.Count > 0);
+        _logger.LogEvt(LogLevel.Information, LogEvents.DocumentSave, LogCategories.Usage, "debut",
+            "Enregistrement du PDF demandé : {Pages} page(s), {WithText} avec texte reconnu", Pages.Count, withText);
         var folder = await PickFolderAsync();
         if (string.IsNullOrWhiteSpace(folder))
         {
+            _logger.LogEvt(LogLevel.Information, LogEvents.DocumentSave, LogCategories.Usage, "annule",
+                "Enregistrement du PDF annulé : aucun dossier choisi");
             return;
         }
 
+        var clock = System.Diagnostics.Stopwatch.StartNew();
         Directory.CreateDirectory(folder);
         var path = Path.Combine(folder, ScanFileNames.Build(false, ".pdf"));
         try
@@ -475,11 +532,17 @@ public partial class ScanViewModel : ObservableObject
             }
 
             await Task.Run(() => PdfDocumentWriter.Write(path, specs));
+            _logger.LogEvt(LogLevel.Information, LogEvents.DocumentSave, LogCategories.Usage, "ok",
+                "PDF enregistré : {Pages} page(s), {Bytes} octets, en {DurationMs} ms",
+                specs.Count,
+                new FileInfo(path).Length,
+                clock.ElapsedMilliseconds);
             Status = "PDF enregistré. " + path;
         }
         catch (Exception exception)
         {
-            _logger.LogError(exception, "Écriture du PDF impossible");
+            _logger.LogEvt(LogLevel.Error, exception, LogEvents.DocumentSave, LogCategories.Usage, "echec",
+                "Écriture du PDF impossible");
             Error = exception is InvalidOperationException ? exception.Message : "Impossible d'enregistrer le PDF.";
             Status = "Échec.";
         }
@@ -501,6 +564,8 @@ public partial class ScanViewModel : ObservableObject
         var index = Pages.IndexOf(page);
         Pages.Remove(page);
         TryDelete(page.JpegPath);
+        _logger.LogEvt(LogLevel.Information, LogEvents.PageRemove, LogCategories.Usage, "ok",
+            "Page {Index} retirée, {Remaining} restante(s)", index + 1, Pages.Count);
         SelectedPage = Pages.Count == 0 ? null : Pages[Math.Clamp(index, 0, Pages.Count - 1)];
         if (SelectedPage is null)
         {
@@ -517,6 +582,8 @@ public partial class ScanViewModel : ObservableObject
     [RelayCommand(CanExecute = nameof(CanSaveDocument))]
     private void ClearDocument()
     {
+        _logger.LogEvt(LogLevel.Information, LogEvents.DocumentClear, LogCategories.Usage, "ok",
+            "Nouveau document : {Pages} page(s) retirée(s)", Pages.Count);
         foreach (var page in Pages)
         {
             TryDelete(page.JpegPath);
@@ -568,10 +635,8 @@ public partial class ScanViewModel : ObservableObject
 
         SelectedPage.SkewDegrees = degrees;
         PublishRotation();
-        _logger.LogInformation(
-            "Angle image {Degrees}°, format inchangé (quart {Quarter})",
-            degrees.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture),
-            SelectedPage.QuarterTurns & 3);
+        // Pas de ligne ici : la roue appelle cette méthode à chaque mouvement de souris (jamais une ligne par tick).
+        // L'angle final est journalisé une fois, au relâchement de la roue (ScanPage, LogEvents.PageEdit).
     }
 
     public string AngleText => RotationDegrees.ToString("0.0", System.Globalization.CultureInfo.CurrentCulture) + " °";
@@ -591,6 +656,41 @@ public partial class ScanViewModel : ObservableObject
 
         SelectedPage.Zoom = PageFrame.NormalizeZoom(value);
         SelectedPage.PinContentAnchor();
+        // Ici, seule la valeur venue du curseur Zoom passe (_syncingZoom écarte le changement de page et « Page entière »).
+        NoteZoomEdit(SelectedPage.Zoom);
+    }
+
+    /// <summary>
+    /// Une ligne INFO par geste sur le curseur Zoom, 500 ms après le dernier pas, avec la valeur finale :
+    /// jamais une ligne par pas de 0,01.
+    /// </summary>
+    private void NoteZoomEdit(double zoom)
+    {
+        _zoomPending = zoom;
+        if (_zoomLogTimer is null)
+        {
+            var queue = Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread();
+            if (queue is null)
+            {
+                // Hors du fil de l'interface (jamais depuis le curseur) : pas de minuteur possible, une ligne tout de suite.
+                LogZoomEdit();
+                return;
+            }
+
+            _zoomLogTimer = queue.CreateTimer();
+            _zoomLogTimer.Interval = TimeSpan.FromMilliseconds(500);
+            _zoomLogTimer.IsRepeating = false;
+            _zoomLogTimer.Tick += (_, _) => LogZoomEdit();
+        }
+
+        _zoomLogTimer.Stop();
+        _zoomLogTimer.Start();
+    }
+
+    private void LogZoomEdit()
+    {
+        _logger.LogEvt(LogLevel.Information, LogEvents.PageEdit, LogCategories.Usage, "zoom",
+            "Zoom de l'image sur la page : {ZoomPercent} %", Math.Round(_zoomPending * 100d));
     }
 
     public void ApplyFrame(double x, double y, double width, double height)
@@ -643,6 +743,8 @@ public partial class ScanViewModel : ObservableObject
         SelectedPage.QuarterTurns = (SelectedPage.QuarterTurns + delta) & 3;
         SelectedPage.FrameTurns = 0;
         PublishRotation();
+        _logger.LogEvt(LogLevel.Information, LogEvents.PageEdit, LogCategories.Usage, "quart",
+            "Quart de tour {Delta}, page au quart {Quarter}", delta, SelectedPage.QuarterTurns);
     }
 
     [RelayCommand(CanExecute = nameof(CanRemovePage))]
@@ -663,6 +765,8 @@ public partial class ScanViewModel : ObservableObject
         _syncingZoom = false;
         SelectedPage.Zoom = 1;
         Status = "Image replacée sur la page.";
+        _logger.LogEvt(LogLevel.Information, LogEvents.PageEdit, LogCategories.Usage, "recadrage-zero",
+            "Image replacée sur la page (cadre, zoom et décalage remis à zéro)");
     }
 
     [RelayCommand(CanExecute = nameof(CanRemovePage))]
@@ -677,7 +781,7 @@ public partial class ScanViewModel : ObservableObject
         try
         {
             Status = "Recherche du sens du texte…";
-            _logger.LogInformation(
+            _logger.LogEvt(LogLevel.Information, LogEvents.Straighten, LogCategories.Usage, "debut",
                 "Redresser démarré (quart {Quarter}, inclinaison {Skew}°) — {File}",
                 page.QuarterTurns & 3,
                 page.SkewDegrees.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture),
@@ -694,7 +798,8 @@ public partial class ScanViewModel : ObservableObject
             if (quarter == (page.QuarterTurns & 3) && Math.Abs(skew - page.SkewDegrees) < PageSkew.PixelDegrees)
             {
                 Status = "Le texte est déjà à l'endroit.";
-                _logger.LogInformation("Redresser inchangé (quart {Quarter}, inclinaison {Skew}°)", quarter, skew);
+                _logger.LogEvt(LogLevel.Information, LogEvents.Straighten, LogCategories.Usage, "inchange",
+                    "Redresser inchangé (quart {Quarter}, inclinaison {Skew}°)", quarter, skew);
                 return;
             }
 
@@ -702,7 +807,7 @@ public partial class ScanViewModel : ObservableObject
             page.FrameTurns = 0;
             page.SkewDegrees = skew;
             PublishRotation();
-            _logger.LogInformation(
+            _logger.LogEvt(LogLevel.Information, LogEvents.Straighten, LogCategories.Usage, "ok",
                 "Redresser appliqué ({Format}, quart {Quarter}, inclinaison {Skew}°)",
                 landscape ? "paysage" : "portrait",
                 quarter,
@@ -713,7 +818,8 @@ public partial class ScanViewModel : ObservableObject
         }
         catch (Exception exception)
         {
-            _logger.LogError(exception, "Redressement impossible");
+            _logger.LogEvt(LogLevel.Error, exception, LogEvents.Straighten, LogCategories.Usage, "echec",
+                "Redressement impossible");
             Error = "Impossible de redresser cette page.";
         }
     }
@@ -727,20 +833,25 @@ public partial class ScanViewModel : ObservableObject
 
         if (!PageOcr.LanguageReady())
         {
-            _logger.LogWarning("Tesseract : français introuvable");
+            _logger.LogEvt(LogLevel.Warning, LogEvents.Ocr, LogCategories.Ocr, "absent",
+                "Reconnaissance impossible : français Tesseract introuvable");
             Warning = "Le français Tesseract est introuvable. Le PDF sera enregistré sans texte.";
             return;
         }
 
         Warning = null;
         var words = 0;
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        // Jamais le texte reconnu dans le journal : nombre de mots et durée seulement.
+        _logger.LogEvt(LogLevel.Information, LogEvents.Ocr, LogCategories.Usage, "debut",
+            "Reconnaissance du texte demandée : {Pages} page(s)", Pages.Count);
         try
         {
             for (var index = 0; index < Pages.Count; index++)
             {
                 var page = Pages[index];
                 progress.Report("Page " + (index + 1) + " sur " + Pages.Count + "…");
-                _logger.LogInformation(
+                _logger.LogEvt(LogLevel.Debug, LogEvents.Ocr, LogCategories.Ocr, "page",
                     "OCR demandé — page {Index}, {File}, quart {Quarter}, skew {Skew}°",
                     index + 1,
                     Path.GetFileName(page.JpegPath),
@@ -749,15 +860,22 @@ public partial class ScanViewModel : ObservableObject
                 var result = await PageOcr.RecognizeAsync(ToSpec(page, []));
                 page.SetOcr(result);
                 words += result.Boxes.Count;
-                _logger.LogInformation("OCR page {Index} : {Count} mot(s)", index + 1, result.Boxes.Count);
+                _logger.LogEvt(LogLevel.Debug, LogEvents.Ocr, LogCategories.Ocr, "page-ok",
+                    "OCR page {Index} : {Count} mot(s)", index + 1, result.Boxes.Count);
             }
 
+            _logger.LogEvt(LogLevel.Information, LogEvents.Ocr, LogCategories.Usage, "ok",
+                "Reconnaissance terminée : {Words} mot(s) sur {Pages} page(s) en {DurationMs} ms",
+                words,
+                Pages.Count,
+                clock.ElapsedMilliseconds);
             OcrSummary = words + (words > 1 ? " mots reconnus." : " mot reconnu.");
             Status = OcrSummary;
         }
         catch (Exception exception)
         {
-            _logger.LogWarning(exception, "OCR indisponible");
+            _logger.LogEvt(LogLevel.Error, exception, LogEvents.Ocr, LogCategories.Usage, "echec",
+                "Reconnaissance du texte impossible après {DurationMs} ms", clock.ElapsedMilliseconds);
             Warning = exception is InvalidOperationException
                 ? exception.Message
                 : "La reconnaissance a échoué. Le détail est dans le journal.";
@@ -812,7 +930,8 @@ public partial class ScanViewModel : ObservableObject
     {
         try
         {
-            _logger.LogInformation("Orientation auto — {File}", Path.GetFileName(page.JpegPath));
+            _logger.LogEvt(LogLevel.Debug, LogEvents.PageOrient, LogCategories.Document, "debut",
+                "Orientation auto — {File}", Path.GetFileName(page.JpegPath));
             var orientation = await PageDeskew.SuggestOrientationAsync(page.JpegPath);
             if (!ReferenceEquals(SelectedPage, page))
             {
@@ -823,7 +942,8 @@ public partial class ScanViewModel : ObservableObject
             var skew = Math.Abs(orientation.SkewDegrees) > PageSkew.MaxFineDegrees ? 0 : orientation.SkewDegrees;
             if (quarter == (page.QuarterTurns & 3) && Math.Abs(skew - page.SkewDegrees) < PageSkew.PixelDegrees)
             {
-                _logger.LogInformation("Orientation auto inchangée (quart {Quarter}, inclinaison {Skew}°)", quarter, skew);
+                _logger.LogEvt(LogLevel.Debug, LogEvents.PageOrient, LogCategories.Document, "inchange",
+                    "Orientation auto inchangée (quart {Quarter}, inclinaison {Skew}°)", quarter, skew);
                 return;
             }
 
@@ -831,7 +951,7 @@ public partial class ScanViewModel : ObservableObject
             page.SkewDegrees = skew;
             PublishRotation();
             var landscape = (quarter & 1) == 1;
-            _logger.LogInformation(
+            _logger.LogEvt(LogLevel.Debug, LogEvents.PageOrient, LogCategories.Document, "ok",
                 "Orientation auto appliquée — {Format}, quart {Quarter}, inclinaison {Skew}°",
                 landscape ? "paysage" : "portrait",
                 quarter,
@@ -844,7 +964,8 @@ public partial class ScanViewModel : ObservableObject
         }
         catch (Exception exception)
         {
-            _logger.LogWarning(exception, "Orientation automatique ignorée");
+            _logger.LogEvt(LogLevel.Warning, exception, LogEvents.PageOrient, LogCategories.Document, "echec",
+                "Orientation automatique ignorée");
         }
     }
 
@@ -884,8 +1005,11 @@ public partial class ScanViewModel : ObservableObject
                 File.Delete(path);
             }
         }
-        catch (IOException)
+        catch (IOException exception)
         {
+            // Méthode statique : journal du module par AppLog. Le fichier reste ; la suite continue.
+            AppLog.For(nameof(ScanViewModel)).Evt(LogEvents.PageRemove, LogCategories.Document, "fichier-garde")
+                .Warning(exception, "Fichier de page impossible à supprimer");
         }
     }
 
@@ -896,8 +1020,22 @@ public partial class ScanViewModel : ObservableObject
             return;
         }
 
+        _logger.LogEvt(LogLevel.Information, LogEvents.ScanSetting, LogCategories.Usage, "couleur",
+            "Mode couleur choisi : {ColorMode}", value.Value);
         _settings.LastColorMode = value.Value;
         BindResolution(SelectedSource, useOpticalDefault: false);
+    }
+
+    partial void OnSelectedDepthChanged(NamedValue? value)
+    {
+        // Même garde que la couleur : le chargement des capacités d'une source n'écrit pas cette ligne.
+        if (_applyingSource || value is null || SelectedSource is null)
+        {
+            return;
+        }
+
+        _logger.LogEvt(LogLevel.Information, LogEvents.ScanSetting, LogCategories.Usage, "profondeur",
+            "Profondeur choisie : {BitDepth} bits", value.Value);
     }
 
     private void BindResolution(ScanSourceCapabilities source, bool useOpticalDefault)

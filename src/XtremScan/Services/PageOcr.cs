@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices.WindowsRuntime;
 using Tesseract;
+using Xtrem.Logging;
 using XtremScan.Scanning;
 
 namespace XtremScan.Services;
@@ -36,7 +37,7 @@ public static class PageOcr
         }
 
         var picture = JpegPicture.Read(page.JpegPath);
-        AppLog.For(nameof(PageOcr)).Information(
+        AppLog.For(nameof(PageOcr)).Evt(LogEvents.OcrRead, LogCategories.Ocr, "debut").Debug(
             "Tesseract page {File} — jpeg {W}x{H}, quart {Quarter}, skew {Skew}°",
             Path.GetFileName(page.JpegPath),
             picture.Width,
@@ -44,11 +45,11 @@ public static class PageOcr
             page.QuarterTurns,
             page.SkewDegrees.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture));
         var (pixels, width, height) = await VisiblePixelsAsync(page, picture);
-        AppLog.For(nameof(PageOcr)).Information("Tesseract bitmap {Width}x{Height} prêt", width, height);
+        AppLog.For(nameof(PageOcr)).Evt(LogEvents.OcrRead, LogCategories.Ocr, "bitmap").Debug("Tesseract bitmap {Width}x{Height} prêt", width, height);
         var (readTurns, read) = await Task.Run(() => ReadBest(pixels, width, height));
         if (readTurns != 0)
         {
-            AppLog.For(nameof(PageOcr)).Information("Tesseract lu tourné de {Turns} quart(s) puis remappé", readTurns);
+            AppLog.For(nameof(PageOcr)).Evt(LogEvents.OcrRead, LogCategories.Ocr, "remappe").Debug("Tesseract lu tourné de {Turns} quart(s) puis remappé", readTurns);
             read = Remap(read, readTurns);
         }
 
@@ -67,7 +68,7 @@ public static class PageOcr
             });
         }
 
-        AppLog.For(nameof(PageOcr)).Information(
+        AppLog.For(nameof(PageOcr)).Evt(LogEvents.OcrRead, LogCategories.Ocr, "ok").Debug(
             "Tesseract page {File} → {Words} mot(s)",
             Path.GetFileName(page.JpegPath),
             read.Boxes.Count);
@@ -104,7 +105,7 @@ public static class PageOcr
                 using var page = engine.Process(pix, PageSegMode.OsdOnly);
                 page.DetectBestOrientation(out int degrees, out float confidence);
                 var turns = ((degrees % 360) + 360) % 360 / 90;
-                AppLog.For(nameof(PageOcr)).Information(
+                AppLog.For(nameof(PageOcr)).Evt(LogEvents.OcrOrientation, LogCategories.Ocr, "ok").Debug(
                     "Orientation Tesseract → quart {Turns}, confiance {Confidence}",
                     turns,
                     confidence.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture));
@@ -112,7 +113,7 @@ public static class PageOcr
             }
             catch (Exception exception)
             {
-                AppLog.For(nameof(PageOcr)).Warning(exception, "Orientation Tesseract indisponible");
+                AppLog.For(nameof(PageOcr)).Evt(LogEvents.OcrOrientation, LogCategories.Ocr, "echec").Warning(exception, "Orientation Tesseract indisponible");
                 return null;
             }
         }
@@ -246,7 +247,7 @@ public static class PageOcr
                 }
 
                 var mean = words.Count == 0 ? 0 : confidence / words.Count;
-                AppLog.For(nameof(PageOcr)).Information(
+                AppLog.For(nameof(PageOcr)).Evt(LogEvents.OcrRead, LogCategories.Ocr, "ok").Debug(
                     "Tesseract : {Count} mot(s), image {Width}x{Height}, confiance moyenne {Confidence}",
                     words.Count,
                     width,
@@ -256,7 +257,7 @@ public static class PageOcr
             }
             catch (Exception exception)
             {
-                AppLog.For(nameof(PageOcr)).Warning(exception, "Tesseract n'a pas lu cette image");
+                AppLog.For(nameof(PageOcr)).Evt(LogEvents.OcrRead, LogCategories.Ocr, "echec").Warning(exception, "Tesseract n'a pas lu cette image");
                 return ([], [], width, height, 0);
             }
         }
@@ -272,20 +273,20 @@ public static class PageOcr
         if (_engineFailed || !File.Exists(TrainedDataPath))
         {
             _engineFailed = true;
-            AppLog.For(nameof(PageOcr)).Warning("Tesseract : français absent ({Path})", TrainedDataPath);
+            AppLog.For(nameof(PageOcr)).Evt(LogEvents.OcrEngine, LogCategories.Ocr, "absent").Warning("Tesseract : français absent ({File})", Path.GetFileName(TrainedDataPath));
             return null;
         }
 
         try
         {
             _engine = new TesseractEngine(DataDirectory, "fra", EngineMode.LstmOnly);
-            AppLog.For(nameof(PageOcr)).Information("Tesseract 5 français chargé ({Path})", TrainedDataPath);
+            AppLog.For(nameof(PageOcr)).Evt(LogEvents.OcrEngine, LogCategories.Ocr, "ok").Debug("Tesseract 5 français chargé ({File})", Path.GetFileName(TrainedDataPath));
             return _engine;
         }
         catch (Exception exception)
         {
             _engineFailed = true;
-            AppLog.For(nameof(PageOcr)).Error(exception, "Tesseract impossible à charger");
+            AppLog.For(nameof(PageOcr)).Evt(LogEvents.OcrEngine, LogCategories.Ocr, "echec").Error(exception, "Tesseract impossible à charger");
             return null;
         }
     }
@@ -306,20 +307,20 @@ public static class PageOcr
         if (_orientationFailed || !File.Exists(OrientationDataPath))
         {
             _orientationFailed = true;
-            AppLog.For(nameof(PageOcr)).Warning("Tesseract : modèle d'orientation absent ({Path})", OrientationDataPath);
+            AppLog.For(nameof(PageOcr)).Evt(LogEvents.OcrOrientation, LogCategories.Ocr, "absent").Warning("Tesseract : modèle d'orientation absent ({File})", Path.GetFileName(OrientationDataPath));
             return null;
         }
 
         try
         {
             _orientation = new TesseractEngine(DataDirectory, "osd", EngineMode.TesseractOnly);
-            AppLog.For(nameof(PageOcr)).Information("Orientation Tesseract chargée ({Path})", OrientationDataPath);
+            AppLog.For(nameof(PageOcr)).Evt(LogEvents.OcrOrientation, LogCategories.Ocr, "charge").Debug("Orientation Tesseract chargée ({File})", Path.GetFileName(OrientationDataPath));
             return _orientation;
         }
         catch (Exception exception)
         {
             _orientationFailed = true;
-            AppLog.For(nameof(PageOcr)).Error(exception, "Orientation Tesseract impossible à charger");
+            AppLog.For(nameof(PageOcr)).Evt(LogEvents.OcrOrientation, LogCategories.Ocr, "echec").Error(exception, "Orientation Tesseract impossible à charger");
             return null;
         }
     }

@@ -1,5 +1,7 @@
 using System.Buffers.Binary;
 using System.IO.Compression;
+using Xtrem.Logging;
+using XtremScan.Services;
 
 namespace XtremScan.Scanning;
 
@@ -106,8 +108,11 @@ public static class PngWriter
                 File.Delete(path);
             }
         }
-        catch (IOException)
+        catch (IOException exception)
         {
+            // Fichier temporaire (.idat) : journal du module par AppLog, sans chemin. Le fichier reste ; la suite continue.
+            AppLog.For(nameof(PngWriter)).Evt(LogEvents.Export, LogCategories.Scan, "fichier-garde")
+                .Warning(exception, "Fichier temporaire impossible à supprimer");
         }
     }
 }
