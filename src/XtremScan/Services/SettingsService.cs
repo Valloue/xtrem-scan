@@ -16,10 +16,16 @@ namespace XtremScan.Services;
 /// (<c>settings.json.invalide</c>) et les réglages réparés sont écrits tout de suite.
 /// </para>
 /// <para>
-/// Fichier présent mais impossible à ouvrir au lancement (verrou d'un antivirus ou d'une sauvegarde, droits) :
-/// quelques essais, puis valeurs par défaut en mémoire. Ce fichier n'est <b>jamais écrasé sans avoir été relu</b> :
-/// chaque écriture demandée le relit d'abord ; si la relecture passe, les valeurs du fichier sont reprises et les
-/// changements de la session rejoués par-dessus ; sinon rien n'est écrit (les changements restent en mémoire).
+/// Le fichier n'est <b>jamais écrasé sans avoir été relu</b> : chaque écriture (<see cref="Update"/>, <see cref="Save"/>)
+/// le relit d'abord, reprend ses valeurs, puis rejoue par-dessus les seuls changements de cette session pas encore écrits.
+/// Une clé que cette session n'a pas changée n'est donc jamais remise à une valeur périmée : avec deux instances de
+/// l'app, la télémétrie coupée dans l'une n'est pas remise à <c>true</c> par l'autre. Même clé changée des deux côtés :
+/// la dernière écriture gagne.
+/// </para>
+/// <para>
+/// Fichier présent mais impossible à ouvrir (verrou d'un antivirus ou d'une sauvegarde, droits) : au lancement, quelques
+/// essais puis valeurs par défaut en mémoire ; à l'écriture, rien n'est écrit tant qu'il ne se relit pas (les changements
+/// restent en mémoire, rejoués à l'écriture suivante ou à la fermeture par <see cref="Save"/>).
 /// </para>
 /// <para>
 /// <see cref="AppSettings.TelemetryEnabled"/> n'est jamais remis à <c>true</c> faute de lecture (rule telemetrie.md) :
@@ -43,14 +49,21 @@ public sealed class SettingsService : ISettingsService
     private const int LoadAttempts = 3;
     private static readonly TimeSpan LoadRetryDelay = TimeSpan.FromMilliseconds(150);
 
+    /// <summary>
+    /// Relecture avant l'écriture d'un fichier déjà lu : un verrou bref (une autre instance remplace le fichier) est
+    /// réessayé. Attente courte : l'appel vient souvent du thread UI.
+    /// </summary>
+    private const int RereadAttempts = 3;
+    private static readonly TimeSpan RereadRetryDelay = TimeSpan.FromMilliseconds(50);
+
     private readonly object _gate = new();
     private readonly ILogger<SettingsService> _logger;
     private readonly string _path;
 
-    /// <summary>Changements faits pendant que le fichier n'était pas relu, rejoués sur ses valeurs une fois relu.</summary>
+    /// <summary>Changements de la session pas encore écrits, rejoués dans l'ordre sur les valeurs relues avant chaque écriture.</summary>
     private readonly List<Action<AppSettings>> _pendingChanges = [];
 
-    /// <summary>Fichier présent mais pas encore relu : il ne doit pas être écrasé.</summary>
+    /// <summary>Fichier présent mais jamais lu depuis le lancement (verrou) : <see cref="Current"/> ne vient pas de lui.</summary>
     private bool _fileNotRead;
 
     private bool _heldWriteLogged;
@@ -81,8 +94,7 @@ public sealed class SettingsService : ISettingsService
         {
             change(Current);
             Current.Theme = AppSettings.NormalizeTheme(Current.Theme);
-            if (_fileNotRead)
-                _pendingChanges.Add(change);
+            _pendingChanges.Add(change);
             Write();
         }
 
@@ -107,7 +119,7 @@ public sealed class SettingsService : ISettingsService
         string? failure = null;
         for (var attempt = 1; attempt <= LoadAttempts; attempt++)
         {
-            var outcome = TryRead(out var settings, out repaired, out failure);
+            var outcome = TryRead(out var settings, out repaired, out failure, keepSessionValues: false);
             if (outcome != ReadOutcome.Locked)
                 return settings;
 
@@ -125,10 +137,12 @@ public sealed class SettingsService : ISettingsService
     }
 
     /// <summary>
-    /// Une lecture du fichier. <paramref name="repaired"/> : le fichier était invalide (en tout ou en partie),
-    /// une copie a été mise de côté et les réglages réparés sont à écrire.
+    /// Une lecture du fichier. <paramref name="repaired"/> : le fichier était invalide (en tout ou en partie), une copie
+    /// a été mise de côté et les réglages réparés sont à écrire. <paramref name="keepSessionValues"/> : relecture avant
+    /// l'écriture d'un fichier déjà lu ; un fichier abîmé y laisse en place les valeurs de la session (seul le texte du
+    /// journal change), et les lignes DEBUG de lecture ne sont pas répétées à chaque écriture.
     /// </summary>
-    private ReadOutcome TryRead(out AppSettings settings, out bool repaired, out string? failure)
+    private ReadOutcome TryRead(out AppSettings settings, out bool repaired, out string? failure, bool keepSessionValues)
     {
         repaired = false;
         failure = null;
@@ -137,8 +151,7 @@ public sealed class SettingsService : ISettingsService
         {
             if (!File.Exists(_path))
             {
-                _logger.LogEvt(LogLevel.Debug, LogEvents.SettingsLoad, LogCategories.Settings, "defaut",
-                    "Réglages absents : valeurs par défaut");
+                LogAbsent(keepSessionValues);
                 settings = new AppSettings();
                 return ReadOutcome.Absent;
             }
@@ -148,8 +161,7 @@ public sealed class SettingsService : ISettingsService
         catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
         {
             // Fichier retiré entre le test et la lecture : comme absent.
-            _logger.LogEvt(LogLevel.Debug, LogEvents.SettingsLoad, LogCategories.Settings, "defaut",
-                "Réglages absents : valeurs par défaut");
+            LogAbsent(keepSessionValues);
             settings = new AppSettings();
             return ReadOutcome.Absent;
         }
@@ -161,8 +173,8 @@ public sealed class SettingsService : ISettingsService
             return ReadOutcome.Locked;
         }
 
-        settings = Parse(text, out repaired);
-        if (!repaired)
+        settings = Parse(text, keepSessionValues, out repaired);
+        if (!repaired && !keepSessionValues)
         {
             _logger.LogEvt(LogLevel.Debug, LogEvents.SettingsLoad, LogCategories.Settings, "ok",
                 "Réglages chargés (thème {Theme}, télémétrie {TelemetryEnabled})", settings.Theme, settings.TelemetryEnabled);
@@ -171,8 +183,17 @@ public sealed class SettingsService : ISettingsService
         return ReadOutcome.Read;
     }
 
+    private void LogAbsent(bool keepSessionValues)
+    {
+        if (!keepSessionValues)
+        {
+            _logger.LogEvt(LogLevel.Debug, LogEvents.SettingsLoad, LogCategories.Settings, "defaut",
+                "Réglages absents : valeurs par défaut");
+        }
+    }
+
     /// <summary>Lecture clé par clé : une clé au mauvais type ne fait pas perdre les autres.</summary>
-    private AppSettings Parse(string text, out bool repaired)
+    private AppSettings Parse(string text, bool keepSessionValues, out bool repaired)
     {
         var settings = new AppSettings();
 
@@ -183,13 +204,13 @@ public sealed class SettingsService : ISettingsService
         }
         catch (JsonException ex)
         {
-            return Invalid(settings, ex.GetType().Name, out repaired);
+            return Invalid(settings, ex.GetType().Name, keepSessionValues, out repaired);
         }
 
         using (document)
         {
             if (document.RootElement.ValueKind != JsonValueKind.Object)
-                return Invalid(settings, "JsonValueKind." + document.RootElement.ValueKind, out repaired);
+                return Invalid(settings, "JsonValueKind." + document.RootElement.ValueKind, keepSessionValues, out repaired);
 
             var invalidKeys = new List<string>();
             var telemetryInvalid = false;
@@ -220,32 +241,69 @@ public sealed class SettingsService : ISettingsService
 
             var kept = TryKeepInvalidFile();
             // Noms des clés seulement (noms de propriétés du code), jamais leurs valeurs.
-            _logger.LogEvt(LogLevel.Warning, LogEvents.SettingsLoad, LogCategories.Settings, "cle-invalide",
-                "Réglages : {Count} clé(s) au mauvais type remise(s) par défaut ({Keys}), autres valeurs gardées, télémétrie {TelemetryEnabled}, ancien fichier conservé={Kept}",
-                invalidKeys.Count, string.Join(",", invalidKeys), settings.TelemetryEnabled, kept);
+            if (keepSessionValues)
+            {
+                _logger.LogEvt(LogLevel.Warning, LogEvents.SettingsLoad, LogCategories.Settings, "cle-invalide",
+                    "Réglages relus avant écriture : {Count} clé(s) au mauvais type ({Keys}), valeurs de la session gardées et réécrites, ancien fichier conservé={Kept}",
+                    invalidKeys.Count, string.Join(",", invalidKeys), kept);
+            }
+            else
+            {
+                _logger.LogEvt(LogLevel.Warning, LogEvents.SettingsLoad, LogCategories.Settings, "cle-invalide",
+                    "Réglages : {Count} clé(s) au mauvais type remise(s) par défaut ({Keys}), autres valeurs gardées, télémétrie {TelemetryEnabled}, ancien fichier conservé={Kept}",
+                    invalidKeys.Count, string.Join(",", invalidKeys), settings.TelemetryEnabled, kept);
+            }
+
             return settings;
         }
     }
 
-    private AppSettings Invalid(AppSettings settings, string exType, out bool repaired)
+    private AppSettings Invalid(AppSettings settings, string exType, bool keepSessionValues, out bool repaired)
     {
         // Contenu illisible : télémétrie coupée (jamais remise à true faute de lecture), copie mise de côté.
         settings.TelemetryEnabled = false;
         var kept = TryKeepInvalidFile();
         repaired = true;
-        _logger.LogEvt(LogLevel.Warning, LogEvents.SettingsLoad, LogCategories.Settings, "invalide",
-            "Réglages illisibles ({ExType}) : valeurs par défaut, télémétrie coupée, ancien fichier conservé={Kept}",
-            exType, kept);
+        if (keepSessionValues)
+        {
+            _logger.LogEvt(LogLevel.Warning, LogEvents.SettingsLoad, LogCategories.Settings, "invalide",
+                "Réglages illisibles à la relecture ({ExType}) : valeurs de la session gardées et réécrites, ancien fichier conservé={Kept}",
+                exType, kept);
+        }
+        else
+        {
+            _logger.LogEvt(LogLevel.Warning, LogEvents.SettingsLoad, LogCategories.Settings, "invalide",
+                "Réglages illisibles ({ExType}) : valeurs par défaut, télémétrie coupée, ancien fichier conservé={Kept}",
+                exType, kept);
+        }
+
         return settings;
     }
 
     /// <summary>
-    /// Fichier pas relu au lancement : le relire avant d'écrire. Relu → ses valeurs reprises, changements de la
-    /// session rejoués par-dessus, écriture permise. Toujours impossible à ouvrir → pas d'écriture (fichier intact).
+    /// Relecture avant chaque écriture. Relu → ses valeurs reprises dans <see cref="Current"/> (même objet), changements
+    /// de la session pas encore écrits rejoués par-dessus : une clé que la session n'a pas changée prend la valeur du
+    /// fichier (une autre instance a pu l'écrire). Absent → valeurs en mémoire écrites (jamais les défauts d'un fichier
+    /// absent : la télémétrie ne repasserait pas à true sans action). Abîmé alors qu'il avait déjà été lu → valeurs de la
+    /// session gardées et réécrites. Toujours impossible à ouvrir → pas d'écriture (fichier intact).
     /// </summary>
     private bool TryRereadBeforeWrite()
     {
-        var outcome = TryRead(out var fromFile, out _, out var failure);
+        var keepSessionValues = !_fileNotRead;
+        var attempts = _fileNotRead ? 1 : RereadAttempts;
+        ReadOutcome outcome;
+        AppSettings fromFile;
+        bool repaired;
+        string? failure;
+        for (var attempt = 1; ; attempt++)
+        {
+            outcome = TryRead(out fromFile, out repaired, out failure, keepSessionValues);
+            if (outcome != ReadOutcome.Locked || attempt >= attempts)
+                break;
+
+            Thread.Sleep(RereadRetryDelay);
+        }
+
         if (outcome == ReadOutcome.Locked)
         {
             if (!_heldWriteLogged)
@@ -264,27 +322,40 @@ public sealed class SettingsService : ISettingsService
             return false;
         }
 
-        // Fichier disparu entre-temps : rien à reprendre, les valeurs en mémoire (changements compris) sont écrites.
-        // Jamais les valeurs par défaut d'un fichier absent : la télémétrie ne repasserait pas à true sans action.
-        if (outcome == ReadOutcome.Read)
+        if (outcome == ReadOutcome.Read && (!repaired || _fileNotRead))
         {
             foreach (var change in _pendingChanges)
                 change(fromFile);
             fromFile.Theme = AppSettings.NormalizeTheme(fromFile.Theme);
+
+            // Clés dont la valeur relue (après rejeu) diffère de la mémoire : écrites par une autre instance, ou fichier
+            // lu pour la première fois. Noms des propriétés du code seulement, jamais les valeurs.
+            var taken = Keys.Values.Distinct()
+                .Where(p => !Equals(p.GetValue(fromFile), p.GetValue(Current)))
+                .Select(p => p.Name)
+                .ToList();
             CopyValues(fromFile, Current);
+            if (_fileNotRead || taken.Count > 0)
+            {
+                _logger.LogEvt(LogLevel.Debug, LogEvents.SettingsLoad, LogCategories.Settings, "relu",
+                    "Réglages relus avant écriture ({Outcome}) : {Count} changement(s) de la session rejoué(s), {Taken} clé(s) reprise(s) du fichier ({Keys})",
+                    "lu", _pendingChanges.Count, taken.Count, string.Join(",", taken));
+            }
+        }
+        else if (outcome == ReadOutcome.Absent)
+        {
+            _logger.LogEvt(LogLevel.Debug, LogEvents.SettingsLoad, LogCategories.Settings, "relu",
+                "Réglages relus avant écriture ({Outcome}) : valeurs de la session écrites, {Count} changement(s) en attente",
+                "absent", _pendingChanges.Count);
         }
 
-        _logger.LogEvt(LogLevel.Debug, LogEvents.SettingsLoad, LogCategories.Settings, "relu",
-            "Réglages relus avant écriture ({Outcome}) : {Count} changement(s) de la session rejoué(s)",
-            outcome == ReadOutcome.Read ? "lu" : "absent", _pendingChanges.Count);
-        _pendingChanges.Clear();
         _fileNotRead = false;
         return true;
     }
 
     private void Write()
     {
-        if (_fileNotRead && !TryRereadBeforeWrite())
+        if (!TryRereadBeforeWrite())
             return;
 
         var temp = _path + ".tmp";
@@ -293,13 +364,16 @@ public sealed class SettingsService : ISettingsService
             Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
             File.WriteAllText(temp, JsonSerializer.Serialize(Current, Json));
             File.Move(temp, _path, overwrite: true);
+            // Écrits : plus rien à rejouer (une valeur changée ensuite dans le fichier vient d'une autre instance).
+            _pendingChanges.Clear();
             _logger.LogEvt(LogLevel.Debug, LogEvents.SettingsSave, LogCategories.Settings, "ok", "Réglages écrits");
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
+            // Changements gardés : rejoués à l'écriture suivante, ou à la fermeture (Save).
             TryDelete(temp);
             _logger.LogEvt(LogLevel.Warning, ex, LogEvents.SettingsSave, LogCategories.Settings, "echec",
-                "Écriture des réglages impossible : la modification reste en mémoire pour cette session");
+                "Écriture des réglages impossible : la modification reste en mémoire, nouvel essai à la suivante");
         }
     }
 

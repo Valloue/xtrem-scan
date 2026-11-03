@@ -10,20 +10,43 @@
             <RowDefinition Height="*" />
         </Grid.RowDefinitions>
 
-        <!-- Copie des anciennes données en échec : bandeau d'avertissement discret, fermable, fermé par défaut
-             (réponse de l'utilisateur du 2026-11-02 « Bandeau discret ») ; nouvel essai au lancement suivant. -->
-        <InfoBar
-            x:Name="LegacyDataBar"
-            x:FieldModifier="private"
-            Grid.Row="0"
-            Margin="12,8,12,0"
-            AutomationProperties.AutomationId="LegacyDataBar"
-            Visibility="Collapsed"
-            IsOpen="False"
-            IsClosable="True"
-            Severity="Warning"
-            Message="Vos anciens réglages ou votre document en cours n'ont pas pu être repris. Nouvel essai au prochain lancement."
-            Closed="LegacyDataBar_Closed" />
+        <StackPanel Grid.Row="0">
+            <!-- Mise à jour (D-UPDATE) : en haut de la fenêtre principale, jamais dans Réglages.
+                 Fermer le bandeau = Repousser (pour la session) ; « Mettre à jour » actif quand le SHA-256 est bon.
+                 Replié (Visibility) quand il est fermé : un InfoBar fermé garde sa marge, et toute la fenêtre descendait de 8. -->
+            <InfoBar
+                x:Name="UpdateBar"
+                Margin="12,8,12,0"
+                AutomationProperties.AutomationId="UpdateBar"
+                IsOpen="{x:Bind Banner.IsBannerOpen, Mode=TwoWay}"
+                Visibility="{x:Bind Banner.IsBannerOpen, Mode=OneWay}"
+                Severity="{x:Bind Banner.BannerSeverity, Mode=OneWay}"
+                Title="{x:Bind Banner.BannerTitle, Mode=OneWay}"
+                Message="{x:Bind Banner.BannerMessage, Mode=OneWay}"
+                CloseButtonCommand="{x:Bind Banner.PostponeCommand}"
+                ToolTipService.ToolTip="Repousser">
+                <InfoBar.ActionButton>
+                    <Button
+                        Content="Mettre à jour"
+                        Command="{x:Bind Banner.ApplyCommand}"
+                        Style="{StaticResource AccentButtonStyle}" />
+                </InfoBar.ActionButton>
+            </InfoBar>
+
+            <!-- Copie des anciennes données en échec : bandeau d'avertissement discret, fermable, fermé par défaut
+                 (réponse de l'utilisateur du 2026-11-02 « Bandeau discret ») ; nouvel essai au lancement suivant. -->
+            <InfoBar
+                x:Name="LegacyDataBar"
+                x:FieldModifier="private"
+                Margin="12,8,12,0"
+                AutomationProperties.AutomationId="LegacyDataBar"
+                Visibility="Collapsed"
+                IsOpen="False"
+                IsClosable="True"
+                Severity="Warning"
+                Message="Vos anciens réglages ou votre document en cours n'ont pas pu être repris. Nouvel essai au prochain lancement."
+                Closed="LegacyDataBar_Closed" />
+        </StackPanel>
 
         <NavigationView
             x:Name="Nav"

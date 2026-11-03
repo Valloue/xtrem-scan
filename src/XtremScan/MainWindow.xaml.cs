@@ -6,11 +6,12 @@ using Microsoft.UI.Xaml.Controls;
 using Xtrem.Logging;
 using XtremScan.Pages;
 using XtremScan.Services;
+using XtremScan.ViewModels;
 
 namespace XtremScan;
 
 /// <summary>
-/// Fenêtre principale : bandeau des anciennes données en haut, puis NavigationView (Scanner, Réglages, À propos, D-UI-SHELL).
+/// Fenêtre principale : bandeaux de mise à jour (D-UPDATE) et des anciennes données en haut, puis NavigationView (Scanner, Réglages, À propos, D-UI-SHELL).
 /// Le thème (Système / Clair / Sombre) est posé par l'App (<see cref="IThemeService"/>) sur la racine de la fenêtre.
 /// </summary>
 public sealed partial class MainWindow : Window
@@ -21,8 +22,9 @@ public sealed partial class MainWindow : Window
     private bool _navReady;
     private bool _paneOpenLogged;
 
-    public MainWindow(ILogger<MainWindow> logger, StartupNotices notices)
+    public MainWindow(UpdateBannerViewModel banner, ILogger<MainWindow> logger, StartupNotices notices)
     {
+        Banner = banner;
         _logger = logger;
         InitializeComponent();
         var iconPath = Path.Combine(AppContext.BaseDirectory, "Assets", "XtremScan.ico");
@@ -40,6 +42,9 @@ public sealed partial class MainWindow : Window
         AppWindow.Resize(new Windows.Graphics.SizeInt32(1180, 760));
         ShowStartupNotices(notices);
     }
+
+    /// <summary>Bandeau de mise à jour (D-UPDATE, lot D6).</summary>
+    public UpdateBannerViewModel Banner { get; }
 
     /// <summary>
     /// Copie des anciennes données en échec : bandeau d'avertissement discret (le WARN / ERROR est déjà au journal,

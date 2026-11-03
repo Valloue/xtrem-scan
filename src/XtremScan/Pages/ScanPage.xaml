@@ -4,6 +4,7 @@
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:vm="using:XtremScan.ViewModels"
+    xmlns:controls="using:XtremScan.Controls"
     Background="{ThemeResource ApplicationPageBackgroundThemeBrush}">
     <Grid Padding="24" ColumnSpacing="24">
         <Grid.ColumnDefinitions>
@@ -15,20 +16,41 @@
             <RowDefinition Height="*" />
         </Grid.RowDefinitions>
 
-        <!-- Échec d'écriture du brouillon : InfoBar à part, retirée seulement à la prochaine écriture réussie (revue n° 17, D-1).
-             En tête de page, sur les deux colonnes : visible sans défiler à la taille de départ (tests n° 9, D-1).
-             Repliée (Collapsed) quand il n'y a pas d'échec : la ligne Auto ne prend alors aucune place. -->
-        <InfoBar
-            x:Name="DraftWarningBar"
-            Grid.Row="0"
-            Grid.ColumnSpan="2"
-            Margin="0,0,0,12"
-            AutomationProperties.AutomationId="DraftWarningBar"
-            IsOpen="True"
-            Visibility="{x:Bind ViewModel.DraftWarning, Mode=OneWay, Converter={StaticResource StringToVis}}"
-            Severity="Warning"
-            IsClosable="False"
-            Message="{x:Bind ViewModel.DraftWarning, Mode=OneWay}" />
+        <!-- Messages de la page, en tête, sur les deux colonnes : visibles sans défiler à la taille de départ
+             (tests n° 9, D-1 ; tests n° 10, R-3). Chacun est replié (Collapsed) sans message : la ligne Auto ne prend
+             alors aucune place.
+             - DraftWarningBar : échec d'écriture du brouillon, retiré seulement à la prochaine écriture réussie (revue n° 17, D-1).
+             - WarningBar : pilote bridé, français Tesseract absent, échec de l'OCR.
+             - ErrorBar : erreur d'acquisition ou d'enregistrement. -->
+        <StackPanel Grid.Row="0" Grid.ColumnSpan="2">
+            <InfoBar
+                x:Name="DraftWarningBar"
+                Margin="0,0,0,12"
+                AutomationProperties.AutomationId="DraftWarningBar"
+                IsOpen="True"
+                Visibility="{x:Bind ViewModel.DraftWarning, Mode=OneWay, Converter={StaticResource StringToVis}}"
+                Severity="Warning"
+                IsClosable="False"
+                Message="{x:Bind ViewModel.DraftWarning, Mode=OneWay}" />
+            <InfoBar
+                x:Name="WarningBar"
+                Margin="0,0,0,12"
+                AutomationProperties.AutomationId="WarningBar"
+                IsOpen="True"
+                Visibility="{x:Bind ViewModel.Warning, Mode=OneWay, Converter={StaticResource StringToVis}}"
+                Severity="Warning"
+                IsClosable="False"
+                Message="{x:Bind ViewModel.Warning, Mode=OneWay}" />
+            <InfoBar
+                x:Name="ErrorBar"
+                Margin="0,0,0,12"
+                AutomationProperties.AutomationId="ErrorBar"
+                IsOpen="True"
+                Visibility="{x:Bind ViewModel.Error, Mode=OneWay, Converter={StaticResource StringToVis}}"
+                Severity="Error"
+                IsClosable="False"
+                Message="{x:Bind ViewModel.Error, Mode=OneWay}" />
+        </StackPanel>
 
         <ScrollViewer Grid.Row="1" Grid.Column="0">
             <StackPanel Spacing="12">
@@ -112,30 +134,25 @@
                     Text="{x:Bind ViewModel.ScanPercentText, Mode=OneWay}"
                     Visibility="{x:Bind ViewModel.IsScanning, Mode=OneWay, Converter={StaticResource BoolToVis}}" />
 
-                <InfoBar
-                    IsOpen="True"
-                    Visibility="{x:Bind ViewModel.Warning, Mode=OneWay, Converter={StaticResource StringToVis}}"
-                    Severity="Warning"
-                    IsClosable="False"
-                    Message="{x:Bind ViewModel.Warning, Mode=OneWay}" />
-                <InfoBar
-                    IsOpen="True"
-                    Visibility="{x:Bind ViewModel.Error, Mode=OneWay, Converter={StaticResource StringToVis}}"
-                    Severity="Error"
-                    IsClosable="False"
-                    Message="{x:Bind ViewModel.Error, Mode=OneWay}" />
                 <TextBlock Text="{x:Bind ViewModel.Status, Mode=OneWay}" TextWrapping="Wrap" />
             </StackPanel>
         </ScrollViewer>
 
-        <Grid Grid.Row="1" Grid.Column="1" RowSpacing="8">
-            <Grid.RowDefinitions>
-                <RowDefinition Height="*" />
-                <RowDefinition Height="Auto" />
-                <RowDefinition Height="Auto" />
-            </Grid.RowDefinitions>
-
-            <Border Grid.Row="0" Background="#252A35" CornerRadius="8">
+        <!-- Colonne de droite (tests n° 10, D-3) : l'aperçu prend toute la hauteur libre, jamais moins de 240.
+             Fenêtre trop basse (taille de départ, message affiché) : la colonne défile au lieu d'écraser l'aperçu
+             ou de rogner les boutons du bas. PreviewColumnPanel mesure l'aperçu avec une hauteur finie, tirée de la
+             hauteur visible de la colonne (RightColumn_SizeChanged) et jamais de son contenu : pas de boucle de mise en page
+             quand l'aperçu zoome (tests n° 11, D-1, LayoutCycleException avec la Grid à ligne * d'avant). -->
+        <ScrollViewer
+            x:Name="RightColumn"
+            Grid.Row="1"
+            Grid.Column="1"
+            AutomationProperties.AutomationId="RightColumn"
+            HorizontalScrollBarVisibility="Disabled"
+            VerticalScrollBarVisibility="Auto"
+            SizeChanged="RightColumn_SizeChanged">
+        <controls:PreviewColumnPanel x:Name="RightContent" Spacing="8" MinFirstHeight="240">
+            <Border Background="#252A35" CornerRadius="8">
                 <Grid>
                     <Image
                         Source="{x:Bind ViewModel.Preview, Mode=OneWay}"
@@ -222,16 +239,17 @@
             </Border>
 
             <TextBlock
-                Grid.Row="1"
                 Opacity="0.8"
                 TextWrapping="Wrap"
                 Text="La page est une A4. 90° et Redresser la passent en portrait ou en paysage. La roue tourne seulement l'image. À 100 % elle a sa taille réelle d'après le dpi du scanner. Glisse-la pour la déplacer, le curseur la zoome. Ctrl et la molette agrandissent l'aperçu."
                 Visibility="{x:Bind ViewModel.HasDocument, Mode=OneWay, Converter={StaticResource BoolToVis}}" />
 
             <StackPanel
-                Grid.Row="2"
                 Spacing="8"
                 Visibility="{x:Bind ViewModel.HasDocument, Mode=OneWay, Converter={StaticResource BoolToVis}}">
+                <!-- Viewbox DownOnly : rangée réduite seulement si la colonne est plus étroite qu'elle (90° gauche / droite
+                     n'étaient plus entiers à la taille de départ, tests n° 9, R-3) ; taille réelle sinon. -->
+                <Viewbox StretchDirection="DownOnly" HorizontalAlignment="Center">
                 <Grid HorizontalAlignment="Center" ColumnSpacing="12" Margin="0,0,0,4">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto" />
@@ -262,12 +280,15 @@
                             HorizontalAlignment="Center"
                             FontSize="16"
                             Text="{x:Bind ViewModel.AngleText, Mode=OneWay}" />
+                        <!-- Toucher : ManipulationMode hors System, sinon la colonne défilante (RightColumn) prend le contact
+                             d'un doigt et la roue perd sa capture aussitôt (tests n° 11, D-2 ; même raison que PageHost). -->
                         <Canvas
                             x:Name="AngleWheel"
                             Width="360"
                             Height="46"
                             Margin="0,2,0,0"
                             Background="Transparent"
+                            ManipulationMode="TranslateX,TranslateY"
                             PointerPressed="Wheel_PointerPressed"
                             PointerMoved="Wheel_PointerMoved"
                             PointerReleased="Wheel_PointerReleased"
@@ -287,6 +308,7 @@
                         </StackPanel>
                     </Button>
                 </Grid>
+                </Viewbox>
                 <ListView
                     Height="112"
                     SelectionMode="Single"
@@ -323,15 +345,20 @@
                         ValueChanged="ZoomSlider_ValueChanged" />
                     <TextBlock VerticalAlignment="Center" MinWidth="48" Text="{x:Bind ViewModel.ZoomText, Mode=OneWay}" />
                 </StackPanel>
+                <!-- Deux rangées de trois (mêmes boutons, même ordre) : une seule rangée débordait de la colonne à la taille
+                     de départ (tests n° 9, R-3). -->
                 <StackPanel Orientation="Horizontal" Spacing="8">
                     <Button Content="Enregistrer le PDF" Style="{ThemeResource AccentButtonStyle}" Command="{x:Bind ViewModel.SaveDocumentCommand}" />
                     <Button Content="Page entière" Command="{x:Bind ViewModel.ResetCropCommand}" />
                     <Button Content="Redresser" Command="{x:Bind ViewModel.StraightenCommand}" />
+                </StackPanel>
+                <StackPanel Orientation="Horizontal" Spacing="8">
                     <Button Content="Retirer la page" Command="{x:Bind ViewModel.RemovePageCommand}" />
                     <Button Content="Nouveau document" Command="{x:Bind ViewModel.ClearDocumentCommand}" />
                     <Button Content="Reconnaître le texte" Click="Recognize_Click" IsEnabled="{x:Bind ViewModel.CanRecognizeText, Mode=OneWay}" />
                 </StackPanel>
             </StackPanel>
-        </Grid>
+        </controls:PreviewColumnPanel>
+        </ScrollViewer>
     </Grid>
 </Page>

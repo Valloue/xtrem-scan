@@ -178,6 +178,16 @@ public sealed partial class ScanPage : Page
         }
     }
 
+    /// <summary>
+    /// Colonne de droite (tests n° 10, D-3) : l'aperçu prend la hauteur visible moins le reste de la colonne, jamais moins
+    /// de 240 ; s'il n'y a pas la place, la colonne défile. La hauteur visible ne dépend que de la fenêtre, jamais du contenu
+    /// de la colonne : pas de rétroaction (tests n° 11, D-1, <see cref="Controls.PreviewColumnPanel"/>).
+    /// </summary>
+    private void RightColumn_SizeChanged(object sender, Microsoft.UI.Xaml.SizeChangedEventArgs e)
+    {
+        RightContent.ViewportHeight = e.NewSize.Height;
+    }
+
     private void Stage_SizeChanged(object sender, Microsoft.UI.Xaml.SizeChangedEventArgs e)
     {
         Canvas.SetLeft(RotateHandle, Math.Max(0, (Stage.ActualWidth - RotateHandle.Width) / 2));

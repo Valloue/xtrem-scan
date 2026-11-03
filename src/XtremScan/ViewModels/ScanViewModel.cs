@@ -40,11 +40,16 @@ public partial class ScanViewModel : ObservableObject
     private int _dpiX;
     private int _dpiY;
 
-    public ScanViewModel(IScannerService scanner, ISettingsService settings, ILogger<ScanViewModel> logger, DraftFlush draftFlush)
+    // Acquisition, enregistrement du PDF, reconnaissance du texte : une mise à jour ne s'installe pas pendant (D6, Q13).
+    private readonly ScanCriticalActivity _critical;
+
+    public ScanViewModel(IScannerService scanner, ISettingsService settings, ILogger<ScanViewModel> logger, DraftFlush draftFlush,
+        ScanCriticalActivity critical)
     {
         _scanner = scanner;
         _settings = settings;
         _logger = logger;
+        _critical = critical;
         // L'App écrit, à la fermeture, le brouillon d'un geste encore en attente, sans tenir ce ViewModel (DI validée au build).
         draftFlush.Register(FlushDraft);
         Pages.CollectionChanged += (_, _) => PersistOrDefer();
@@ -407,6 +412,8 @@ public partial class ScanViewModel : ObservableObject
             _dpiX,
             _dpiY,
             formatId ?? "pilote");
+        // Acquisition jusqu'à l'ajout de la page au PDF ou à l'affichage du résultat : pas de mise à jour pendant.
+        using var critical = _critical.Begin("acquisition en cours");
         try
         {
             IsBusy = true;
@@ -546,6 +553,7 @@ public partial class ScanViewModel : ObservableObject
         var clock = System.Diagnostics.Stopwatch.StartNew();
         Directory.CreateDirectory(folder);
         var path = Path.Combine(folder, ScanFileNames.Build(false, ".pdf"));
+        using var critical = _critical.Begin("enregistrement du PDF en cours");
         try
         {
             IsBusy = true;
@@ -903,6 +911,7 @@ public partial class ScanViewModel : ObservableObject
         }
 
         Warning = null;
+        using var critical = _critical.Begin("reconnaissance du texte en cours");
         var words = 0;
         var clock = System.Diagnostics.Stopwatch.StartNew();
         // Jamais le texte reconnu dans le journal : nombre de mots et durée seulement.

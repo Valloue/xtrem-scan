@@ -12,12 +12,13 @@ namespace XtremScan;
 
 /// <summary>
 /// Point d'entrée : journal (module Xtrem.Logging) AVANT tout le reste, DI, fenêtre principale,
-/// accroche de fin de session Windows, fermeture qualifiée (raison écrite au journal).
+/// accroche de fin de session Windows, puis vérification de mise à jour en fond (D-UPDATE).
+/// Fermeture qualifiée par <see cref="AppLifetime"/> (raison écrite au journal, réglages sauvés).
 /// </summary>
 /// <remarks>
 /// Grosse mise à jour : journal branché ici au lot D3 ; réglages (<see cref="ISettingsService"/>), thème et
-/// <c>MainWindow</c> injectée au lot D5. L'arrêt passe encore par <see cref="Stop"/> : <c>AppLifetime</c> (référence Commun)
-/// le remplace au lot D6 ; la télémétrie (options <c>Telemetry</c>, <c>IsEnabled</c>, <c>Refresh</c>) arrive au lot D7.
+/// <c>MainWindow</c> injectée au lot D5 ; mise à jour automatique et <see cref="AppLifetime"/> (référence Commun) au lot D6 ;
+/// la télémétrie (options <c>Telemetry</c>, <c>IsEnabled</c>, <c>Refresh</c>) arrive au lot D7.
 /// </remarks>
 public partial class App : Application
 {
@@ -28,11 +29,12 @@ public partial class App : Application
     private readonly ServiceProvider _services;
     private readonly ILogger<App> _logger;
     private readonly ISettingsService _settings;
+    private readonly AppLifetime _lifetime;
+    private readonly CancellationTokenSource _appCancellation = new();
     private MainWindow? _window;
     private string? _appliedTheme;
     private HostShutdownHook? _shutdownHook;
     private volatile bool _windowsSessionEnding;
-    private int _stopped;
 
     /// <summary>Conteneur de services (les pages y prennent leur ViewModel).</summary>
     public static IServiceProvider Services { get; private set; } = null!;
@@ -42,7 +44,7 @@ public partial class App : Application
 
     public App()
     {
-        // 0. DllImport de l'app (cfgmgr32) : toujours depuis System32, jamais le dossier de l'exe.
+        // 0. DllImport de l'app (cfgmgr32, wintrust) : toujours depuis System32, jamais le dossier de l'exe.
         NativeLibraryPolicy.Install(typeof(App).Assembly);
 
         // 1. Journal en premier : un échec plus loin est déjà tracé.
@@ -65,6 +67,7 @@ public partial class App : Application
         Services = _services;
         _logger = _services.GetRequiredService<ILogger<App>>();
         _settings = _services.GetRequiredService<ISettingsService>();
+        _lifetime = _services.GetRequiredService<AppLifetime>();
         // Thème appliqué à chaque changement de réglage (télémétrie : IsEnabled / Refresh au lot D7).
         _settings.Changed += OnSettingsChanged;
 
@@ -75,7 +78,10 @@ public partial class App : Application
     {
         try
         {
+            // Bandeau de mise à jour : créé ici, sur le thread UI (il en garde le DispatcherQueue).
+            var banner = _services.GetRequiredService<UpdateBannerViewModel>();
             var window = new MainWindow(
+                banner,
                 _services.GetRequiredService<ILogger<MainWindow>>(),
                 _services.GetRequiredService<StartupNotices>());
             MainWindow = window;
@@ -85,17 +91,28 @@ public partial class App : Application
             window.Activate();
 
             AttachShutdownHook(WinRT.Interop.WindowNative.GetWindowHandle(window));
+            // Arrêts exécutés en ordre inverse d'inscription : mise à jour annulée, brouillon écrit, accroche retirée ;
+            // puis AppLifetime sauve les réglages et ferme le journal.
+            _lifetime.RegisterStop("accroche fin de session", () => _shutdownHook?.Dispose());
+            // Dernier état du brouillon (geste du curseur Zoom encore en attente, etc.) écrit avant de fermer le journal.
+            // DraftFlush ne crée aucun ViewModel : sans page Scanner ouverte, rien n'est inscrit, rien n'est écrit.
+            _lifetime.RegisterStop("brouillon", () => _services.GetService<DraftFlush>()?.Run());
+            _lifetime.RegisterStop("mise à jour", () => _appCancellation.Cancel());
 
             // Durée à la milliseconde depuis la construction de App (Process.StartTime n'a qu'une précision à la seconde).
             var startupMs = _startup.ElapsedMilliseconds;
             _logger.LogEvt(LogLevel.Information, LogEvents.AppStart, LogCategories.App, "ok",
                 "Fenêtre principale affichée en {DurationMs} ms", startupMs);
+
+            // Mise à jour (D-UPDATE) : après l'affichage, en fond, jamais bloquante (échec réseau = un WARN).
+            var token = _appCancellation.Token;
+            _ = Task.Run(() => banner.PrepareAsync(token), CancellationToken.None);
         }
         catch (Exception ex)
         {
             // Fenêtre principale impossible : FATAL (CRASH-UI) puis arrêt qualifié « erreur ».
             CrashHandlers.HandleUiException(_host, ex, appContinues: false);
-            Shutdown("erreur", 1);
+            _lifetime.Shutdown("erreur", 1);
         }
     }
 
@@ -115,7 +132,13 @@ public partial class App : Application
         services.AddSingleton(notices);
 
         services.AddSingleton<ISettingsService, SettingsService>();
+        // Activité critique propre à l'app (Q13) : acquisition, enregistrement du PDF, reconnaissance du texte.
+        services.AddSingleton<ScanCriticalActivity>();
+        services.AddSingleton<ICriticalActivity>(sp => sp.GetRequiredService<ScanCriticalActivity>());
+        services.AddSingleton<AppLifetime>();
+        services.AddSingleton<IAppLifetime>(sp => sp.GetRequiredService<AppLifetime>());
         services.AddSingleton<IThemeService, ThemeService>();
+        services.AddSingleton<IUpdateService, UpdateService>();
         services.AddSingleton<WiaScannerService>();
         services.AddSingleton<BrotherScanClient>();
         services.AddSingleton<ScannerAddressResolver>();
@@ -123,6 +146,7 @@ public partial class App : Application
         // Brouillon d'un geste encore en attente écrit à la fermeture : ScanViewModel s'inscrit dans DraftFlush.
         // Enregistré par son type (pas de fabrique) : ValidateOnBuild contrôle ses dépendances.
         services.AddSingleton<DraftFlush>();
+        services.AddSingleton<UpdateBannerViewModel>();
         services.AddSingleton<ScanViewModel>();
         services.AddSingleton<AboutViewModel>();
         services.AddTransient<SettingsViewModel>();
@@ -139,11 +163,12 @@ public partial class App : Application
             _host.Session.NoteWindowsSessionEnding();
         }, () =>
         {
-            // Fermeture demandée par un installeur (Restart Manager, ENDSESSION_CLOSEAPP) : arrêt qualifié
-            // « mise-a-jour » (journal fermé), pas une fin de session Windows.
+            // Fermeture demandée par un installeur (Restart Manager, ENDSESSION_CLOSEAPP) : en pratique la mise à jour
+            // lancée par l'app, après l'UAC. Arrêt qualifié « mise-a-jour » (brouillon et réglages sauvés, journal fermé),
+            // pas une fin de session Windows.
             _logger.LogEvt(LogLevel.Information, LogEvents.AppClose, LogCategories.App, "mise-a-jour",
                 "Fermeture demandée par l'installeur de mise à jour");
-            Shutdown("mise-a-jour");
+            _lifetime.Shutdown("mise-a-jour");
         });
         if (_shutdownHook is null)
         {
@@ -160,46 +185,9 @@ public partial class App : Application
         _logger.LogEvt(LogLevel.Information, LogEvents.AppClose, LogCategories.App, reason,
             "Fermeture de la fenêtre principale ({ShutdownReason})", reason);
 
-        // Journal fermé (LIFE-002 avec la raison) ; le process se termine ensuite tout seul.
-        Stop(reason);
-    }
-
-    /// <summary>Arrêt propre puis sortie du process (installeur, erreur au démarrage).</summary>
-    private void Shutdown(string reason, int exitCode = 0)
-    {
-        Stop(reason, exitCode);
-        Environment.Exit(exitCode);
-    }
-
-    /// <summary>Arrêt propre SANS quitter le process. Idempotent : un second appel ne fait rien.</summary>
-    private void Stop(string reason, int exitCode = 0)
-    {
-        if (Interlocked.Exchange(ref _stopped, 1) == 1)
-            return;
-
-        try
-        {
-            // Dernier état du brouillon (geste du curseur Zoom encore en attente, etc.) écrit avant de fermer le journal.
-            // DraftFlush ne crée aucun ViewModel : sans page Scanner ouverte, rien n'est inscrit, rien n'est écrit.
-            _services.GetService<DraftFlush>()?.Run();
-        }
-        catch (Exception ex)
-        {
-            _logger.LogEvt(LogLevel.Warning, ex, LogEvents.AppClose, LogCategories.App, "degrade",
-                "Arrêt du service {Service} en échec, fermeture poursuivie", "brouillon");
-        }
-
-        try
-        {
-            _shutdownHook?.Dispose();
-        }
-        catch (Exception ex)
-        {
-            _logger.LogEvt(LogLevel.Warning, ex, LogEvents.AppClose, LogCategories.App, "degrade",
-                "Arrêt du service {Service} en échec, fermeture poursuivie", "accroche fin de session");
-        }
-
-        _host.Close(reason, exitCode);
+        // Brouillon écrit, réglages sauvés (revue n° 19, R-1 : un changement fait sous verrou est écrit ici), services
+        // arrêtés, journal fermé (LIFE-002 avec la raison) ; le process se termine ensuite tout seul.
+        _lifetime.Stop(reason);
     }
 
     private void OnSettingsChanged(object? sender, EventArgs e)
