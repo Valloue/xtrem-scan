@@ -37,6 +37,13 @@
                         OnContent="Activé"
                         OffContent="Désactivé"
                         IsOn="{x:Bind ViewModel.TelemetryEnabled, Mode=TwoWay}" />
+                    <!-- Coupure écrite nulle part, ou réactivation que le témoin retient (rule telemetrie.md) : cette fenêtre n'envoie rien, mais il faut le dire. -->
+                    <InfoBar
+                        Severity="Warning"
+                        IsClosable="False"
+                        IsOpen="{x:Bind ViewModel.TelemetryNotSaved, Mode=OneWay}"
+                        Title="Choix non enregistré"
+                        Message="Rien n'est envoyé depuis cette fenêtre, mais votre choix n'a pas pu être enregistré sur ce PC : au prochain lancement ou dans une autre fenêtre de l'application, l'envoi peut ne pas suivre ce choix. Vérifiez les droits sur le dossier de l'application." />
                     <TextBlock
                         Text="Activé : le journal détaillé de l'application est envoyé pour corriger les problèmes. Désactivé : rien n'est envoyé, le journal reste sur ce PC. Aucune donnée personnelle n'est envoyée. Voir la politique de confidentialité."
                         TextWrapping="Wrap"

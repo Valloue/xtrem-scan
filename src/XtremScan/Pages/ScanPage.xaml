@@ -176,23 +176,29 @@
                             VerticalScrollBarVisibility="Auto"
                             HorizontalScrollMode="Enabled"
                             VerticalScrollMode="Enabled"
-                            ZoomMode="Disabled">
-                            <!-- Toucher : ManipulationMode hors System, sinon le ScrollViewer prend le glisser d'un doigt
-                                 (défilement tactile) et l'image ne bouge pas (tests n° 8, R-5). Comme à la souris :
-                                 un glisser déplace l'image, les barres et la molette font défiler. -->
+                            ZoomMode="Disabled"
+                            ViewChanged="PageView_ViewChanged">
+                            <!-- Fond transparent : Ctrl + molette et le clic molette marchent aussi hors de la feuille,
+                                 sur les zones vides de l'aperçu zoomé (tests n° 12, R-3). -->
                             <Grid
                                 x:Name="PageHost"
-                                ManipulationMode="TranslateX,TranslateY"
+                                Background="Transparent"
                                 PointerWheelChanged="PageView_Wheel"
                                 PointerPressed="PageView_PointerPressed"
                                 PointerMoved="PageView_PointerMoved"
                                 PointerReleased="PageView_PointerReleased"
                                 PointerCanceled="PageView_PointerReleased">
+                                <!-- Toucher : ManipulationMode hors System sur la feuille seule, sinon le ScrollViewer prend le
+                                     glisser d'un doigt (défilement tactile) et l'image ne bouge pas (tests n° 8, R-5). Comme à la
+                                     souris : un glisser sur la feuille déplace l'image, les barres et la molette font défiler.
+                                     Un doigt sur la marge reste au ScrollViewer : la colonne défile, l'image ne bouge pas
+                                     (tests n° 13, N-1 ; c'est pourquoi le mode n'est pas sur PageHost). -->
                                 <Viewbox
                                     x:Name="PageBox"
                                     Margin="0,40,0,8"
                                     HorizontalAlignment="Center"
                                     VerticalAlignment="Center"
+                                    ManipulationMode="TranslateX,TranslateY"
                                     Stretch="Uniform">
                                     <Grid x:Name="Sheet">
                                 <Rectangle Fill="White" />
@@ -337,6 +343,7 @@
                     <TextBlock VerticalAlignment="Center" Text="Zoom" />
                     <Slider
                         x:Name="ZoomSlider"
+                        AutomationProperties.Name="Zoom"
                         Width="220"
                         Minimum="0.25"
                         Maximum="4"

@@ -18,7 +18,7 @@ namespace XtremScan;
 /// <remarks>
 /// Grosse mise à jour : journal branché ici au lot D3 ; réglages (<see cref="ISettingsService"/>), thème et
 /// <c>MainWindow</c> injectée au lot D5 ; mise à jour automatique et <see cref="AppLifetime"/> (référence Commun) au lot D6 ;
-/// la télémétrie (options <c>Telemetry</c>, <c>IsEnabled</c>, <c>Refresh</c>) arrive au lot D7.
+/// télémétrie (options <c>Telemetry</c>, <c>IsEnabled</c>, <c>Refresh</c>) au lot D7.
 /// </remarks>
 public partial class App : Application
 {
@@ -48,10 +48,12 @@ public partial class App : Application
         NativeLibraryPolicy.Install(typeof(App).Assembly);
 
         // 1. Journal en premier : un échec plus loin est déjà tracé.
+        // Télémétrie (D-TELEMETRIE) : jeton posé au build par Xtrem.Logging.targets (null sans .env → inactive).
         _host = XtremLog.Initialize(new XtremLogOptions
         {
             AppName = "XtremScan",
             EventPrefix = LogEvents.Prefix,
+            Telemetry = new XtremTelemetryOptions { Token = Xtrem.Logging.Generated.XtremLogsToken.Value },
         });
         CrashHandlers.Install(_host);
         _host.Session.Open();
@@ -68,7 +70,11 @@ public partial class App : Application
         _logger = _services.GetRequiredService<ILogger<App>>();
         _settings = _services.GetRequiredService<ISettingsService>();
         _lifetime = _services.GetRequiredService<AppLifetime>();
-        // Thème appliqué à chaque changement de réglage (télémétrie : IsEnabled / Refresh au lot D7).
+        // Journal détaillé (DEBUG) toujours actif (module 1.3.0) ; l'envoi suit ce seul réglage.
+        // Relu dans le fichier avant chaque envoi (une autre instance a pu le changer) ; inconnu sous verrou : ni envoi, ni
+        // suppression. Rien ne part avant ce branchement.
+        _host.Telemetry.IsEnabled = _settings.ReadTelemetryChoice;
+        // Thème et télémétrie suivis à chaque changement de réglage.
         _settings.Changed += OnSettingsChanged;
 
         InitializeComponent();
@@ -193,6 +199,8 @@ public partial class App : Application
     private void OnSettingsChanged(object? sender, EventArgs e)
     {
         var theme = _settings.Current.Theme;
+        // Réglage télémétrie coupé : file vidée tout de suite, pas à la prochaine passe.
+        _host.Telemetry.Refresh();
         if (_window is not null)
             _window.DispatcherQueue.TryEnqueue(() => ApplyTheme(theme));
     }

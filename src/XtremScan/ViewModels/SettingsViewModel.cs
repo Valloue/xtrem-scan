@@ -5,6 +5,7 @@ using XtremScan.Services;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Microsoft.Extensions.Logging;
+using Microsoft.UI.Dispatching;
 using Xtrem.Logging;
 
 namespace XtremScan.ViewModels;
@@ -14,6 +15,8 @@ namespace XtremScan.ViewModels;
 /// l'App applique le thème et la télémétrie en écoutant <see cref="ISettingsService.Changed"/>.
 /// Après chaque écriture, la page réaffiche les valeurs en vigueur : le service a pu relire un fichier verrouillé
 /// au lancement (<see cref="SettingsService"/>), et l'interrupteur de télémétrie doit montrer la vraie valeur.
+/// Page ouverte, elle suit aussi les changements venus d'ailleurs (autre instance, fichier de nouveau lisible) :
+/// <see cref="StartWatching"/> au chargement de la page, <see cref="StopWatching"/> à son retrait.
 /// </summary>
 public sealed partial class SettingsViewModel : ObservableObject
 {
@@ -23,6 +26,7 @@ public sealed partial class SettingsViewModel : ObservableObject
     private readonly ISettingsService _settings;
     private readonly ILogger<SettingsViewModel> _logger;
     private readonly bool _ready;
+    private DispatcherQueue? _queue;
     private bool _syncing;
 
     public SettingsViewModel(ISettingsService settings, ILogger<SettingsViewModel> logger)
@@ -31,6 +35,7 @@ public sealed partial class SettingsViewModel : ObservableObject
         _logger = logger;
         ThemeIndex = Math.Max(0, Array.IndexOf(Themes, AppSettings.NormalizeTheme(settings.Current.Theme)));
         TelemetryEnabled = settings.Current.TelemetryEnabled;
+        TelemetryNotSaved = settings.TelemetryChoiceNotSaved;
         _ready = true; // les valeurs initiales ne sont ni réécrites ni journalisées
     }
 
@@ -39,6 +44,25 @@ public sealed partial class SettingsViewModel : ObservableObject
 
     [ObservableProperty]
     public partial bool TelemetryEnabled { get; set; }
+
+    /// <summary>Le choix de télémétrie ne tient pas au-delà de cette fenêtre : la page le dit (rule telemetrie.md).</summary>
+    [ObservableProperty]
+    public partial bool TelemetryNotSaved { get; set; }
+
+    /// <summary>À appeler sur le fil de la page, à son chargement.</summary>
+    public void StartWatching()
+    {
+        _queue = DispatcherQueue.GetForCurrentThread();
+        _settings.Changed -= OnSettingsChanged;
+        _settings.Changed += OnSettingsChanged;
+        ShowCurrentValues();
+    }
+
+    /// <summary>À appeler au retrait de la page : le service vit plus longtemps qu'elle.</summary>
+    public void StopWatching() => _settings.Changed -= OnSettingsChanged;
+
+    /// <summary>Peut venir d'un autre fil (relecture du choix par le module, écriture reprise seule).</summary>
+    private void OnSettingsChanged(object? sender, EventArgs e) => _queue?.TryEnqueue(ShowCurrentValues);
 
     partial void OnThemeIndexChanged(int value)
     {
@@ -71,6 +95,7 @@ public sealed partial class SettingsViewModel : ObservableObject
         {
             ThemeIndex = Math.Max(0, Array.IndexOf(Themes, AppSettings.NormalizeTheme(_settings.Current.Theme)));
             TelemetryEnabled = _settings.Current.TelemetryEnabled;
+            TelemetryNotSaved = _settings.TelemetryChoiceNotSaved;
         }
         finally
         {

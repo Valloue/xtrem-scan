@@ -66,6 +66,9 @@ public sealed class TelemetryUploader : IDisposable
     private readonly Thread? _thread;
     private readonly object _stateGate = new();
     private volatile bool _halted;
+    private bool _choiceUnknownLogged;
+    private TelemetryState? _unsavedState;
+    private bool _stateSaveFailureLogged;
     private DateTimeOffset _notBefore = DateTimeOffset.MinValue;
     private int _failures;
 
@@ -130,10 +133,12 @@ public sealed class TelemetryUploader : IDisposable
     }
 
     /// <summary>
-    /// Réglage de l'app (<c>() =&gt; settings.Current.TelemetryEnabled</c>), relu avant chaque envoi.
-    /// Tant qu'il n'est pas branché, rien n'est envoyé.
+    /// Choix de l'utilisateur (<c>settings.ReadTelemetryChoice</c>), relu avant chaque envoi. Tant qu'il n'est pas branché,
+    /// rien n'est envoyé. Vrai : envoi. Faux : coupure par l'utilisateur, file vidée. <c>null</c> (ou exception) : choix
+    /// inconnu pour l'instant (réglages verrouillés) ; rien ne part, et rien n'est perdu : ni la file, ni les positions
+    /// (module 1.4.4 : un verrou passager ne vaut pas retrait du consentement).
     /// </summary>
-    public Func<bool>? IsEnabled { get; set; }
+    public Func<bool?>? IsEnabled { get; set; }
 
     /// <summary>Un jeton valide est présent : l'envoi peut avoir lieu.</summary>
     public bool IsConfigured => _thread is not null;
@@ -237,16 +242,26 @@ public sealed class TelemetryUploader : IDisposable
 
         lock (_stateGate)
         {
-            var state = TelemetryState.Load(_stateFile);
+            // Position pas encore écrite (state.json tenu ouvert par un lecteur) : elle fait foi, le fichier est en retard.
+            var state = _unsavedState ?? TelemetryState.Load(_stateFile);
             if (state is null)
             {
                 // État perdu : on repart de la fin plutôt que de renvoyer 14 jours de journaux.
+                // Fichier verrouillé : Save échoue, la passe s'arrête, rien n'est perdu.
                 state = new TelemetryState();
                 SkipToEnd(state);
                 state.Save(_stateFile);
             }
+            else if (_unsavedState is not null)
+            {
+                SaveState(state);
+            }
 
-            if (!Enabled(isEnabled))
+            var choice = ReadChoice(isEnabled);
+            if (choice is null)
+                return;
+
+            if (choice == false)
             {
                 OptOut(state);
                 return;
@@ -257,8 +272,9 @@ public sealed class TelemetryUploader : IDisposable
                 // Réactivée : les lignes écrites pendant la coupure ne partent jamais.
                 SkipToEnd(state);
                 state.OptedOut = false;
-                state.Save(_stateFile);
-                Evt("006", "reactive").Debug("Télémétrie réactivée par l'utilisateur");
+                SaveState(state);
+                // Ce que le module sait : le choix relu est « activé » (fichier ou clé absents compris). Il ne sait pas qui l'a posé.
+                Evt("006", "reactive").Debug("Télémétrie : choix relu activé, envoi repris, lignes écrites pendant la coupure sautées");
             }
 
             if (_halted || DateTimeOffset.UtcNow < _notBefore)
@@ -268,7 +284,11 @@ public sealed class TelemetryUploader : IDisposable
             {
                 foreach (var lot in PendingLots())
                 {
-                    if (!Enabled(isEnabled))
+                    choice = ReadChoice(isEnabled);
+                    if (choice is null)
+                        return;
+
+                    if (choice == false)
                     {
                         OptOut(state);
                         return;
@@ -284,16 +304,30 @@ public sealed class TelemetryUploader : IDisposable
         }
     }
 
-    private static bool Enabled(Func<bool> isEnabled)
+    /// <summary>Choix relu. Null : inconnu (réglage illisible, verrou) ; on n'envoie pas, on ne supprime rien. Une ligne DEBUG par période.</summary>
+    private bool? ReadChoice(Func<bool?> isEnabled)
     {
+        bool? choice;
         try
         {
-            return isEnabled();
+            choice = isEnabled();
         }
         catch
         {
-            return false; // réglage illisible : on n'envoie pas
+            choice = null;
         }
+
+        if (choice is null && !_choiceUnknownLogged)
+        {
+            _choiceUnknownLogged = true;
+            Evt("009", "inconnu").Debug("Télémétrie : choix de l'utilisateur illisible pour l'instant, envoi remis, file gardée");
+        }
+        else if (choice is not null)
+        {
+            _choiceUnknownLogged = false;
+        }
+
+        return choice;
     }
 
     private void OptOut(TelemetryState state)
@@ -308,9 +342,32 @@ public sealed class TelemetryUploader : IDisposable
         var wasOptedOut = state.OptedOut;
         SkipToEnd(state);
         state.OptedOut = true;
-        state.Save(_stateFile);
+        SaveState(state);
         if (!wasOptedOut || dropped > 0)
-            Evt("006", "coupe").Debug("Télémétrie coupée par l'utilisateur : {DroppedLots} lot(s) en attente supprimé(s)", dropped);
+            Evt("006", "coupe").Debug("Télémétrie : choix relu désactivé, envoi arrêté, {DroppedLots} lot(s) en attente supprimé(s)", dropped);
+    }
+
+    /// <summary>
+    /// Écrit la position lue. Échec (state.json tenu ouvert par un lecteur, droits) : position gardée en mémoire et réécrite
+    /// à la passe suivante ; sans cela, les mêmes lignes repartiraient à chaque passe sous de nouveaux identifiants de lot.
+    /// </summary>
+    private void SaveState(TelemetryState state)
+    {
+        try
+        {
+            state.Save(_stateFile);
+            _unsavedState = null;
+            _stateSaveFailureLogged = false;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _unsavedState = state;
+            if (!_stateSaveFailureLogged)
+            {
+                _stateSaveFailureLogged = true;
+                Evt("008", "echec").Warning(ex, "Télémétrie : position non écrite, gardée en mémoire jusqu'à la prochaine écriture réussie");
+            }
+        }
     }
 
     private void SkipToEnd(TelemetryState state)
@@ -393,7 +450,7 @@ public sealed class TelemetryUploader : IDisposable
         if (lines.Count > 0)
             WriteLots(lines);
         if (moved)
-            state.Save(_stateFile);
+            SaveState(state);
         return lines.Count > 0;
     }
 

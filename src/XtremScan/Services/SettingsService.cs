@@ -32,6 +32,15 @@ namespace XtremScan.Services;
 /// fichier pas encore relu, fichier qui n'est pas du JSON, ou clé <c>telemetryEnabled</c> au mauvais type → <c>false</c>.
 /// Seules l'absence du fichier ou l'absence de la clé (fichier d'une version sans télémétrie) donnent le défaut <c>true</c>.
 /// </para>
+/// <para>
+/// Une <b>coupure de la télémétrie survit à un fichier qu'on ne peut pas écrire</b> (rule telemetrie.md) : attribut lecture
+/// seule retiré ; toute écriture remise est réessayée seule toutes les quelques secondes ; tant que la coupure n'est pas dans
+/// <c>settings.json</c>, un fichier témoin voisin (<c>settings.json.telemetrie-coupee</c>) la garde : les autres instances le
+/// lisent avant chaque envoi, le lancement suivant et toute écriture l'appliquent. Un choix « activé » de cette session
+/// essaie de le retirer ; s'il ne se retire pas, ce choix reste en attente, sa suppression est réessayée seule, rien ne part
+/// et l'utilisateur est prévenu (<see cref="TelemetryChoiceNotSaved"/>). Rien d'écrivable : même avertissement, et cette
+/// fenêtre n'envoie plus rien (une autre fenêtre qui lit encore le fichier, elle, continue : limites de la rule).
+/// </para>
 /// </summary>
 public sealed class SettingsService : ISettingsService
 {
@@ -56,9 +65,25 @@ public sealed class SettingsService : ISettingsService
     private const int RereadAttempts = 3;
     private static readonly TimeSpan RereadRetryDelay = TimeSpan.FromMilliseconds(50);
 
+    /// <summary>Écriture remise (verrou, droits) : nouvel essai seul, sans attendre un autre réglage ni la fermeture.</summary>
+    private static readonly TimeSpan DefaultRetryDelay = TimeSpan.FromSeconds(5);
+
+    private static readonly Action<AppSettings> TurnTelemetryOff = s => s.TelemetryEnabled = false;
+
+    /// <summary>Réactivation déjà écrite que seul le témoin retient encore (<see cref="_witnessStuck"/>).</summary>
+    private static readonly Action<AppSettings> TurnTelemetryOn = s => s.TelemetryEnabled = true;
+
     private readonly object _gate = new();
     private readonly ILogger<SettingsService> _logger;
     private readonly string _path;
+
+    /// <summary>Présent : une coupure de la télémétrie reste à écrire dans <see cref="_path"/>, quelle que soit l'instance qui la fera.</summary>
+    private readonly string _witnessPath;
+    private readonly TimeSpan _retryDelay;
+    private Timer? _retryTimer;
+
+    /// <summary>Essai automatique en cours : pas de ligne par essai (une au début de la période, une à la réussite).</summary>
+    private bool _retrying;
 
     /// <summary>Changements de la session pas encore écrits, rejoués dans l'ordre sur les valeurs relues avant chaque écriture.</summary>
     private readonly List<Action<AppSettings>> _pendingChanges = [];
@@ -68,22 +93,40 @@ public sealed class SettingsService : ISettingsService
 
     private bool _heldWriteLogged;
 
+    /// <summary>La dernière suppression du témoin a été refusée (handle tenu, droits).</summary>
+    private bool _witnessStuck;
+
+    /// <summary>Fichier abîmé déjà signalé et copié : ni nouveau WARN ni nouvelle copie tant qu'il n'est pas remplacé.</summary>
+    private bool _invalidFileReported;
+
     public SettingsService(ILogger<SettingsService> logger)
         : this(logger, AppPaths.SettingsFile)
     {
     }
 
     /// <summary>Constructeur de test : fichier de réglages injecté.</summary>
-    internal SettingsService(ILogger<SettingsService> logger, string path)
+    internal SettingsService(ILogger<SettingsService> logger, string path, TimeSpan? retryDelay = null)
     {
         _logger = logger;
         _path = path;
+        _witnessPath = path + ".telemetrie-coupee";
+        _retryDelay = retryDelay ?? DefaultRetryDelay;
         Current = LoadAtStartup(out var repaired);
-        if (repaired)
+        var witness = File.Exists(_witnessPath);
+        if (witness)
+        {
+            Current.TelemetryEnabled = false;
+            _logger.LogEvt(LogLevel.Debug, LogEvents.SettingsLoad, LogCategories.Settings, "temoin",
+                "Coupure de la télémétrie pas encore écrite dans les réglages, retrouvée à son témoin : elle s'applique");
+        }
+
+        if (repaired || witness)
             Write();
     }
 
     public AppSettings Current { get; private set; }
+
+    public bool TelemetryChoiceNotSaved { get; private set; }
 
     public event EventHandler? Changed;
 
@@ -95,6 +138,9 @@ public sealed class SettingsService : ISettingsService
             change(Current);
             Current.Theme = AppSettings.NormalizeTheme(Current.Theme);
             _pendingChanges.Add(change);
+            // Télémétrie réactivée : ce choix est plus récent que toute coupure en attente.
+            if (TelemetryChoiceOf([change]) == true)
+                TryDeleteWitness();
             Write();
         }
 
@@ -105,6 +151,111 @@ public sealed class SettingsService : ISettingsService
     {
         lock (_gate)
             Write();
+    }
+
+    public bool? ReadTelemetryChoice()
+    {
+        bool? choice;
+        bool changed;
+        lock (_gate)
+        {
+            var before = Current.TelemetryEnabled;
+            choice = ReadTelemetryChoiceHoldingGate();
+            changed = Current.TelemetryEnabled != before;
+        }
+
+        // Hors verrou, comme Update : la page Réglages réaffiche la valeur en vigueur (tests n° 13, N-2).
+        if (changed)
+            Changed?.Invoke(this, EventArgs.Empty);
+        return choice;
+    }
+
+    private bool? ReadTelemetryChoiceHoldingGate()
+    {
+        // Un choix de cette session pas encore écrit (écriture suspendue par un verrou) passe avant le fichier.
+        // Il décide s'il fixe la valeur quelle qu'en soit la valeur de départ ; un autre réglage en attente ne compte pas.
+        var pending = TelemetryChoiceOf(_pendingChanges);
+
+        // Réactivation que le témoin retient : il vaut encore coupure pour les autres instances et le lancement suivant.
+        // Rien ne part, mais la file est gardée (un témoin bloqué n'est pas un retrait du consentement).
+        if (pending == true && _witnessStuck && File.Exists(_witnessPath))
+            return null;
+
+        if (pending is not null)
+            return pending;
+
+        // Coupure d'une autre instance pas encore écrite : elle vaut, et cette instance essaiera de l'écrire si l'autre a disparu.
+        if (File.Exists(_witnessPath))
+        {
+            Current.TelemetryEnabled = false;
+            ArmRetry();
+            return false;
+        }
+
+        string text;
+        try
+        {
+            if (!File.Exists(_path))
+                return _fileNotRead ? null : Current.TelemetryEnabled;
+
+            text = File.ReadAllText(_path);
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return _fileNotRead ? null : Current.TelemetryEnabled;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException)
+        {
+            return null; // verrou ou droits : le fichier existe, son contenu est inconnu
+        }
+
+        var choice = ParseTelemetryChoice(text);
+        if (choice != Current.TelemetryEnabled)
+        {
+            Current.TelemetryEnabled = choice;
+            _logger.LogEvt(LogLevel.Debug, LogEvents.SettingsLoad, LogCategories.Settings, "relu",
+                "Télémétrie relue dans le fichier : {TelemetryEnabled} (autre instance, ou fichier de nouveau lisible)", choice);
+        }
+
+        return choice;
+    }
+
+    /// <summary>Valeur de télémétrie que ces changements fixent quelle que soit la valeur de départ ; <c>null</c> s'ils n'y touchent pas.</summary>
+    private static bool? TelemetryChoiceOf(IEnumerable<Action<AppSettings>> changes)
+    {
+        var fromOff = new AppSettings { TelemetryEnabled = false };
+        var fromOn = new AppSettings { TelemetryEnabled = true };
+        foreach (var change in changes)
+        {
+            change(fromOff);
+            change(fromOn);
+        }
+
+        return fromOff.TelemetryEnabled == fromOn.TelemetryEnabled ? fromOn.TelemetryEnabled : null;
+    }
+
+    /// <summary>Mêmes règles que la lecture complète : pas du JSON ou clé au mauvais type → <c>false</c> ; clé absente → <c>true</c>.</summary>
+    private static bool ParseTelemetryChoice(string text)
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(text);
+            if (document.RootElement.ValueKind != JsonValueKind.Object)
+                return false;
+
+            var choice = true;
+            foreach (var property in document.RootElement.EnumerateObject())
+            {
+                if (Keys.TryGetValue(property.Name, out var target) && target.Name == nameof(AppSettings.TelemetryEnabled))
+                    choice = property.Value.ValueKind == JsonValueKind.True;
+            }
+
+            return choice;
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
     }
 
     private enum ReadOutcome
@@ -131,7 +282,7 @@ public sealed class SettingsService : ISettingsService
         _fileNotRead = true;
         repaired = false;
         _logger.LogEvt(LogLevel.Warning, LogEvents.SettingsLoad, LogCategories.Settings, "verrouille",
-            "Réglages impossibles à ouvrir ({ExType}) après {Attempts} essais : valeurs par défaut pour cette session, télémétrie coupée, fichier laissé intact et relu avant toute écriture",
+            "Réglages impossibles à ouvrir ({ExType}) après {Attempts} essais : valeurs par défaut pour cette session, envoi de télémétrie suspendu tant que le fichier ne se relit pas, fichier laissé intact et relu avant toute écriture",
             failure, LoadAttempts);
         return new AppSettings { TelemetryEnabled = false };
     }
@@ -174,6 +325,9 @@ public sealed class SettingsService : ISettingsService
         }
 
         settings = Parse(text, keepSessionValues, out repaired);
+        if (!repaired)
+            _invalidFileReported = false;
+
         if (!repaired && !keepSessionValues)
         {
             _logger.LogEvt(LogLevel.Debug, LogEvents.SettingsLoad, LogCategories.Settings, "ok",
@@ -239,6 +393,9 @@ public sealed class SettingsService : ISettingsService
             if (telemetryInvalid)
                 settings.TelemetryEnabled = false;
 
+            if (AlreadyReportedInvalid())
+                return settings;
+
             var kept = TryKeepInvalidFile();
             // Noms des clés seulement (noms de propriétés du code), jamais leurs valeurs.
             if (keepSessionValues)
@@ -262,8 +419,11 @@ public sealed class SettingsService : ISettingsService
     {
         // Contenu illisible : télémétrie coupée (jamais remise à true faute de lecture), copie mise de côté.
         settings.TelemetryEnabled = false;
-        var kept = TryKeepInvalidFile();
         repaired = true;
+        if (AlreadyReportedInvalid())
+            return settings;
+
+        var kept = TryKeepInvalidFile();
         if (keepSessionValues)
         {
             _logger.LogEvt(LogLevel.Warning, LogEvents.SettingsLoad, LogCategories.Settings, "invalide",
@@ -278,6 +438,27 @@ public sealed class SettingsService : ISettingsService
         }
 
         return settings;
+    }
+
+    /// <summary>
+    /// Fichier abîmé qu'on ne peut pas remplacer : une ligne WARN et une copie au début (même découvert par un essai
+    /// automatique, sinon il serait remplacé sans copie), puis DEBUG sur une écriture demandée et rien sur un essai automatique.
+    /// </summary>
+    private bool AlreadyReportedInvalid()
+    {
+        if (!_invalidFileReported)
+        {
+            _invalidFileReported = true;
+            return false;
+        }
+
+        if (!_retrying)
+        {
+            _logger.LogEvt(LogLevel.Debug, LogEvents.SettingsLoad, LogCategories.Settings, "invalide-deja",
+                "Réglages toujours abîmés : déjà signalés, copie déjà mise de côté");
+        }
+
+        return true;
     }
 
     /// <summary>
@@ -310,10 +491,10 @@ public sealed class SettingsService : ISettingsService
             {
                 _heldWriteLogged = true;
                 _logger.LogEvt(LogLevel.Warning, LogEvents.SettingsSave, LogCategories.Settings, "suspendu",
-                    "Réglages non écrits ({ExType}) : le fichier n'a pas pu être relu, il n'est pas écrasé ; la modification reste en mémoire, nouvel essai à la suivante",
+                    "Réglages non écrits ({ExType}) : le fichier n'a pas pu être relu, il n'est pas écrasé ; la modification reste en mémoire, nouveaux essais seuls",
                     failure);
             }
-            else
+            else if (!_retrying)
             {
                 _logger.LogEvt(LogLevel.Debug, LogEvents.SettingsSave, LogCategories.Settings, "suspendu",
                     "Réglages toujours pas relus : écriture remise");
@@ -342,7 +523,7 @@ public sealed class SettingsService : ISettingsService
                     "lu", _pendingChanges.Count, taken.Count, string.Join(",", taken));
             }
         }
-        else if (outcome == ReadOutcome.Absent)
+        else if (outcome == ReadOutcome.Absent && !_retrying)
         {
             _logger.LogEvt(LogLevel.Debug, LogEvents.SettingsLoad, LogCategories.Settings, "relu",
                 "Réglages relus avant écriture ({Outcome}) : valeurs de la session écrites, {Count} changement(s) en attente",
@@ -355,26 +536,206 @@ public sealed class SettingsService : ISettingsService
 
     private void Write()
     {
+        // Coupure en attente à son témoin (autre instance, session d'avant) : écrite avec le reste, sauf choix plus récent de cette session.
+        var fromWitness = TelemetryChoiceOf(_pendingChanges) is null && File.Exists(_witnessPath);
+        if (fromWitness)
+        {
+            TurnTelemetryOff(Current);
+            _pendingChanges.Add(TurnTelemetryOff);
+        }
+        else if (_witnessStuck && TelemetryChoiceOf(_pendingChanges) == true)
+        {
+            TryDeleteWitness();
+        }
+
         if (!TryRereadBeforeWrite())
+        {
+            WriteHeld(fromWitness);
             return;
+        }
 
         var temp = _path + ".tmp";
         try
         {
+            var telemetryChoice = TelemetryChoiceOf(_pendingChanges);
             Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
             File.WriteAllText(temp, JsonSerializer.Serialize(Current, Json));
+            ClearReadOnly();
             File.Move(temp, _path, overwrite: true);
             // Écrits : plus rien à rejouer (une valeur changée ensuite dans le fichier vient d'une autre instance).
             _pendingChanges.Clear();
-            _logger.LogEvt(LogLevel.Debug, LogEvents.SettingsSave, LogCategories.Settings, "ok", "Réglages écrits");
+            _heldWriteLogged = false;
+            _invalidFileReported = false;
+            var witnessRemains = telemetryChoice is not null && !TryDeleteWitness();
+
+            // Réactivation écrite, mais le témoin vaudrait encore coupure à la passe suivante : le choix reste en attente.
+            var activationHeld = witnessRemains && telemetryChoice == true;
+            TelemetryChoiceNotSaved = activationHeld;
+            if (activationHeld)
+            {
+                _pendingChanges.Add(TurnTelemetryOn);
+                ArmRetry();
+            }
+
+            if (!_retrying || !witnessRemains)
+                _logger.LogEvt(LogLevel.Debug, LogEvents.SettingsSave, LogCategories.Settings, "ok", "Réglages écrits");
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            // Changements gardés : rejoués à l'écriture suivante, ou à la fermeture (Save).
+            // Changements gardés : rejoués à l'essai suivant, à l'écriture suivante ou à la fermeture (Save).
             TryDelete(temp);
-            _logger.LogEvt(LogLevel.Warning, ex, LogEvents.SettingsSave, LogCategories.Settings, "echec",
-                "Écriture des réglages impossible : la modification reste en mémoire, nouvel essai à la suivante");
+            if (!_retrying)
+            {
+                _logger.LogEvt(LogLevel.Warning, ex, LogEvents.SettingsSave, LogCategories.Settings, "echec",
+                    "Écriture des réglages impossible : la modification reste en mémoire, nouveaux essais seuls");
+            }
+
+            WriteHeld(fromWitness);
         }
+    }
+
+    /// <summary>
+    /// Écriture remise. Une coupure de la télémétrie ne reste pas seulement en mémoire : témoin écrit (elle survit à la
+    /// fermeture, et les autres instances la voient) ; sinon l'utilisateur est prévenu, comme pour une réactivation que le
+    /// témoin retient. Nouvel essai armé dans tous les cas.
+    /// </summary>
+    private void WriteHeld(bool fromWitness)
+    {
+        if (fromWitness)
+            _pendingChanges.Remove(TurnTelemetryOff); // le témoin la garde : pas de changement propre à cette session
+
+        TelemetryChoiceNotSaved = TelemetryChoiceOf(_pendingChanges) switch
+        {
+            false => !TryWriteWitness(),
+            true => _witnessStuck && File.Exists(_witnessPath),
+            null => false
+        };
+        ArmRetry();
+    }
+
+    private bool TryWriteWitness()
+    {
+        if (File.Exists(_witnessPath))
+            return true;
+
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(_witnessPath)!);
+            File.WriteAllText(_witnessPath, "Coupure de la télémétrie à écrire dans settings.json.");
+            _logger.LogEvt(LogLevel.Debug, LogEvents.SettingsSave, LogCategories.Settings, "temoin",
+                "Coupure de la télémétrie gardée dans son témoin, en attendant de pouvoir écrire les réglages");
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            if (!TelemetryChoiceNotSaved)
+            {
+                _logger.LogEvt(LogLevel.Warning, ex, LogEvents.SettingsSave, LogCategories.Settings, "temoin-echec",
+                    "Coupure de la télémétrie écrite nulle part : cette fenêtre n'envoie plus rien, utilisateur prévenu dans Réglages");
+            }
+
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Retire le témoin, attribut lecture seule compris (sauvegarde restaurée). Refus : il reste en place et vaut coupure,
+    /// jamais l'inverse ; une réactivation reste alors en attente (<see cref="Write"/>). Une ligne au début du refus.
+    /// </summary>
+    private bool TryDeleteWitness()
+    {
+        try
+        {
+            if (File.Exists(_witnessPath))
+            {
+                var attributes = File.GetAttributes(_witnessPath);
+                if ((attributes & FileAttributes.ReadOnly) != 0)
+                    File.SetAttributes(_witnessPath, attributes & ~FileAttributes.ReadOnly);
+                File.Delete(_witnessPath);
+            }
+
+            _witnessStuck = false;
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            if (!_witnessStuck)
+            {
+                _logger.LogEvt(LogLevel.Warning, ex, LogEvents.SettingsSave, LogCategories.Settings, "temoin-echec",
+                    "Témoin de coupure de la télémétrie non retiré : rien ne part depuis cette fenêtre tant qu'une réactivation attend, nouveaux essais seuls");
+            }
+
+            _witnessStuck = true;
+            return false;
+        }
+    }
+
+    private void ArmRetry()
+    {
+        _retryTimer ??= new Timer(_ => RetryWrite(), null, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+        _retryTimer.Change(_retryDelay, Timeout.InfiniteTimeSpan);
+    }
+
+    /// <summary>Nouvel essai seul : un verrou levé ne doit pas attendre un autre réglage ni la fermeture (tests n° 13, D-2).</summary>
+    private void RetryWrite()
+    {
+        try
+        {
+            bool changed;
+            lock (_gate)
+            {
+                // Dossier retiré entre-temps : rien à faire ici, la prochaine écriture ou la fermeture le recréera.
+                if ((_pendingChanges.Count == 0 && !File.Exists(_witnessPath)) || !Directory.Exists(Path.GetDirectoryName(_path)))
+                    return;
+
+                // Réactivation déjà écrite, seul le témoin la retient : pas de réécriture du fichier à chaque essai.
+                if (_pendingChanges is [var only] && only == TurnTelemetryOn && !TryDeleteWitness())
+                {
+                    ArmRetry();
+                    return;
+                }
+
+                var before = (JsonSerializer.Serialize(Current, Json), TelemetryChoiceNotSaved);
+                _retrying = true;
+                try
+                {
+                    Write();
+                }
+                finally
+                {
+                    _retrying = false;
+                }
+
+                changed = before != (JsonSerializer.Serialize(Current, Json), TelemetryChoiceNotSaved);
+            }
+
+            if (changed)
+                Changed?.Invoke(this, EventArgs.Empty);
+        }
+        catch (Exception ex)
+        {
+            // Fil du minuteur : rien ne doit en sortir.
+            _logger.LogEvt(LogLevel.Warning, ex, LogEvents.SettingsSave, LogCategories.Settings, "echec",
+                "Nouvel essai d'écriture des réglages interrompu");
+        }
+    }
+
+    /// <summary>
+    /// Attribut lecture seule (sauvegarde restaurée, fichier copié) : retiré, le fichier appartient à l'app et le choix de
+    /// l'utilisateur doit pouvoir s'y écrire. Un refus ici suit le chemin d'une écriture impossible.
+    /// </summary>
+    private void ClearReadOnly()
+    {
+        if (!File.Exists(_path))
+            return;
+
+        var attributes = File.GetAttributes(_path);
+        if ((attributes & FileAttributes.ReadOnly) == 0)
+            return;
+
+        File.SetAttributes(_path, attributes & ~FileAttributes.ReadOnly);
+        _logger.LogEvt(LogLevel.Debug, LogEvents.SettingsSave, LogCategories.Settings, "lecture-seule",
+            "Attribut lecture seule retiré des réglages pour y écrire");
     }
 
     /// <summary>Copie mise de côté ; l'original reste en place jusqu'à l'écriture des réglages réparés.</summary>

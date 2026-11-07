@@ -11,6 +11,8 @@ public sealed partial class SettingsPage : Page
     {
         ViewModel = App.Services.GetRequiredService<SettingsViewModel>();
         InitializeComponent();
+        Loaded += (_, _) => ViewModel.StartWatching();
+        Unloaded += (_, _) => ViewModel.StopWatching();
     }
 
     public SettingsViewModel ViewModel { get; }

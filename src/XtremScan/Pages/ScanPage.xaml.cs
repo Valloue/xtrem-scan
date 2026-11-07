@@ -49,6 +49,10 @@ public sealed partial class ScanPage : Page
     private double _viewX;
     private double _viewY;
     private double _viewZoom = 1;
+    // Centre de la vue de l'aperçu zoomé, en fraction du contenu (0..1) : gardé quand la fenêtre change de taille (tests n° 12, N-1).
+    private double? _viewCenterX;
+    private double? _viewCenterY;
+    private bool _viewRestorePending;
     private Microsoft.UI.Dispatching.DispatcherQueueTimer? _zoomLogTimer;
     private int _zoomSteps;
     private DocumentPage? _dragPage;
@@ -147,6 +151,8 @@ public sealed partial class ScanPage : Page
 
         _ = ShowPageAsync();
         _viewZoom = 1;
+        _viewCenterX = null;
+        _viewCenterY = null;
         LayoutView();
     }
 
@@ -210,7 +216,9 @@ public sealed partial class ScanPage : Page
         }
 
         var pointer = e.GetCurrentPoint(PageView).Position;
-        var next = Math.Clamp(_viewZoom * (delta > 0 ? 1.12 : 1 / 1.12), 0.5, 6);
+        // Un cran = 120 : une molette rapide (crans groupés) ou haute résolution compte selon la taille du delta (tests n° 12, R-4).
+        var notches = delta / 120.0;
+        var next = Math.Clamp(_viewZoom * Math.Pow(1.12, notches), 0.5, 6);
         if (Math.Abs(next - _viewZoom) < 0.001)
         {
             e.Handled = true;
@@ -226,11 +234,11 @@ public sealed partial class ScanPage : Page
         var relX = Math.Clamp((contentX - boxLeft) / oldWidth, 0, 1);
         var relY = Math.Clamp((contentY - boxTop) / oldHeight, 0, 1);
         _viewZoom = next;
-        LayoutView();
+        LayoutView(keepCenter: false);
         var newLeft = Math.Max(0, (PageHost.Width - PageBox.Width) / 2);
         var newTop = Math.Max(0, (PageHost.Height - PageBox.Height) / 2);
         PageView.ChangeView(newLeft + (relX * PageBox.Width) - pointer.X, newTop + (relY * PageBox.Height) - pointer.Y, null, true);
-        NoteZoomStep();
+        NoteZoomStep(Math.Max(1, (int)Math.Round(Math.Abs(notches))));
         e.Handled = true;
     }
 
@@ -238,9 +246,9 @@ public sealed partial class ScanPage : Page
     /// Une ligne DEBUG par geste de zoom (après 500 ms sans cran), avec le nombre de crans :
     /// jamais une ligne par cran de molette.
     /// </summary>
-    private void NoteZoomStep()
+    private void NoteZoomStep(int steps)
     {
-        _zoomSteps++;
+        _zoomSteps += steps;
         if (_zoomLogTimer is null)
         {
             _zoomLogTimer = DispatcherQueue.CreateTimer();
@@ -321,7 +329,12 @@ public sealed partial class ScanPage : Page
         e.Handled = true;
     }
 
-    private void LayoutView()
+    /// <summary>
+    /// Taille du contenu de l'aperçu d'après la taille visible et le zoom. Avec <paramref name="keepCenter"/>, le centre
+    /// de la vue reste au même endroit de la page (redimensionnement de la fenêtre, tests n° 12, N-1) ; Ctrl + molette
+    /// place la vue lui-même, sous le pointeur.
+    /// </summary>
+    private void LayoutView(bool keepCenter = true)
     {
         var viewportWidth = Stage.ActualWidth;
         var viewportHeight = Stage.ActualHeight;
@@ -336,6 +349,61 @@ public sealed partial class ScanPage : Page
         PageHost.Height = Math.Max(viewportHeight, contentHeight);
         PageBox.Width = contentWidth;
         PageBox.Height = contentHeight;
+        if (keepCenter && _viewZoom > 1 && (_viewCenterX is not null || _viewCenterY is not null))
+        {
+            // Après la mise en page : tant que l'étendue n'a pas suivi, ChangeView ramène le décalage dans l'ancienne limite
+            // (à l'agrandissement, retour à 0 % malgré le centre gardé). Les valeurs de passage sont ignorées d'ici là.
+            var zoom = _viewZoom;
+            var centerX = _viewCenterX;
+            var centerY = _viewCenterY;
+            _viewRestorePending = DispatcherQueue.TryEnqueue(() => RestoreViewCenter(zoom, centerX, centerY));
+        }
+    }
+
+    private void RestoreViewCenter(double zoom, double? centerX, double? centerY)
+    {
+        _viewRestorePending = false;
+        if (Math.Abs(zoom - _viewZoom) > 0.001)
+        {
+            // Ctrl + molette ou changement de page entre-temps : la vue a déjà sa place.
+            return;
+        }
+
+        PageView.UpdateLayout();
+        double? x = centerX is { } cx ? Math.Max(0, (cx * PageView.ExtentWidth) - (PageView.ViewportWidth / 2)) : null;
+        double? y = centerY is { } cy ? Math.Max(0, (cy * PageView.ExtentHeight) - (PageView.ViewportHeight / 2)) : null;
+        PageView.ChangeView(x, y, null, true);
+    }
+
+    /// <summary>
+    /// Retient le centre de la vue (fraction du contenu) quand l'aperçu est dans un état stable : étendue = taille posée
+    /// par <see cref="LayoutView"/>, vue = taille visible, et contenu plus grand que la vue. Pendant un redimensionnement,
+    /// le ScrollViewer ramène son décalage dans la nouvelle limite (fenêtre très étroite, tests n° 12, N-1) : ces valeurs
+    /// de passage ne sont pas retenues, et le centre d'avant est rétabli par <see cref="LayoutView"/>.
+    /// </summary>
+    private void PageView_ViewChanged(object? sender, ScrollViewerViewChangedEventArgs e)
+    {
+        if (_viewZoom <= 1 || _viewRestorePending)
+        {
+            return;
+        }
+
+        var stable = Math.Abs(PageView.ViewportWidth - Stage.ActualWidth) < 1
+            && Math.Abs(PageView.ViewportHeight - Stage.ActualHeight) < 1;
+        if (!stable)
+        {
+            return;
+        }
+
+        if (Math.Abs(PageView.ExtentWidth - PageHost.Width) < 1 && PageView.ExtentWidth > PageView.ViewportWidth + 1)
+        {
+            _viewCenterX = (PageView.HorizontalOffset + (PageView.ViewportWidth / 2)) / PageView.ExtentWidth;
+        }
+
+        if (Math.Abs(PageView.ExtentHeight - PageHost.Height) < 1 && PageView.ExtentHeight > PageView.ViewportHeight + 1)
+        {
+            _viewCenterY = (PageView.VerticalOffset + (PageView.ViewportHeight / 2)) / PageView.ExtentHeight;
+        }
     }
 
     private void Wheel_SizeChanged(object sender, Microsoft.UI.Xaml.SizeChangedEventArgs e)
