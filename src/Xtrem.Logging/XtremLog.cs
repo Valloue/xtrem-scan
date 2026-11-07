@@ -12,7 +12,7 @@ namespace Xtrem.Logging;
 public static class XtremLog
 {
     /// <summary>Numéro du module (écrit sur la ligne de démarrage). Garder égal à <c>&lt;Version&gt;</c> du csproj.</summary>
-    public const string ModuleVersion = "1.4.5";
+    public const string ModuleVersion = "1.4.6";
 
     /// <summary>Version du schéma du .clef. À incrémenter si un champ change de nom ou de sens.</summary>
     public const string FormatVersion = "2";

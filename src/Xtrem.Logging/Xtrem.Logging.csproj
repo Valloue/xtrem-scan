@@ -9,8 +9,13 @@
     <RootNamespace>Xtrem.Logging</RootNamespace>
     <AssemblyName>Xtrem.Logging</AssemblyName>
     <!-- Version PROPRE au module (écrite sur la ligne de démarrage) : à garder égale à XtremLog.ModuleVersion. -->
-    <Version>1.4.5</Version>
+    <Version>1.4.6</Version>
     <Deterministic>true</Deterministic>
+    <!-- Mêmes réglages de PDB que les apps (build/Xtrem.Logging.props), que le module n'importe pas :
+         PDB dans la DLL (fichier:ligne dans les traces de l'app installée, pas de .pdb séparé dans le Setup)
+         et chemins sources normalisés (/_/) en Release : aucun chemin du PC de compilation dans la DLL publiée. -->
+    <DebugType>embedded</DebugType>
+    <ContinuousIntegrationBuild Condition="'$(Configuration)' == 'Release'">true</ContinuousIntegrationBuild>
     <!-- Paquets : mêmes règles que les apps (build/Xtrem.Logging.props) : versions verrouillées, audit complet.
          RuntimeIdentifiers : le Setup publie l'app en win-x64, qui restaure aussi le module pour ce RID ; sans cette
          ligne, le verrou écrit par un build Debug (sans RID) serait refusé en Release (NU1004). -->
