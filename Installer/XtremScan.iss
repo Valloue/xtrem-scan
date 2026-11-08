@@ -83,6 +83,11 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 [Files]
 Source: "{#PublishDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
+[InstallDelete]
+; Raccourci de desinstallation des versions 0.11.x, nomme sans accent : retire a la mise a niveau, sinon le menu
+; Demarrer garde deux entrees (tests n. 23, D-1). Propre a l'app (le modele de Commun a toujours eu "Désinstaller").
+Type: files; Name: "{group}\Desinstaller {#MyAppName}.lnk"
+
 [Icons]
 Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\{#MyAppExeName}"
 Name: "{group}\Désinstaller {#MyAppName}"; Filename: "{uninstallexe}"

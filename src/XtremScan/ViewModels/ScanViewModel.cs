@@ -393,15 +393,23 @@ public partial class ScanViewModel : ObservableObject
         }
         else
         {
-            var picked = await PickFolderAsync();
-            if (string.IsNullOrWhiteSpace(picked))
+            var picked = await PickFolderAsync("scan");
+            if (picked.Failed)
+            {
+                // Sélecteur en échec (SCAN-UI-005 déjà écrit) : message, rien n'est scanné (tests n° 23, D-2).
+                Error = FolderPick.FailedMessage;
+                Status = "Scan non lancé.";
+                return;
+            }
+
+            if (picked.Cancelled)
             {
                 _logger.LogEvt(LogLevel.Debug, LogEvents.Acquire, LogCategories.Usage, "annule",
                     "Scan annulé : aucun dossier choisi");
                 return;
             }
 
-            directory = picked;
+            directory = picked.Path!;
         }
 
         var formatId = buildingPdf ? ScanFormats.Jpeg : SelectedFormat?.Id;
@@ -545,14 +553,27 @@ public partial class ScanViewModel : ObservableObject
         var withText = Pages.Count(page => page.Runs.Count > 0);
         _logger.LogEvt(LogLevel.Information, LogEvents.DocumentSave, LogCategories.Usage, "debut",
             "Enregistrement du PDF demandé : {Pages} page(s), {WithText} avec texte reconnu", Pages.Count, withText);
-        var folder = await PickFolderAsync();
-        if (string.IsNullOrWhiteSpace(folder))
+        // Statut et erreur remis à zéro à chaque enregistrement : jamais le « PDF enregistré » d'un coup précédent
+        // à l'écran quand celui-ci n'aboutit pas (tests n° 23, D-2).
+        Status = "";
+        Error = null;
+        var picked = await PickFolderAsync("pdf");
+        if (picked.Failed)
+        {
+            // Sélecteur en échec (SCAN-UI-005 déjà écrit) : message, aucun PDF.
+            Error = FolderPick.FailedMessage;
+            Status = "PDF non enregistré.";
+            return;
+        }
+
+        if (picked.Cancelled)
         {
             _logger.LogEvt(LogLevel.Information, LogEvents.DocumentSave, LogCategories.Usage, "annule",
                 "Enregistrement du PDF annulé : aucun dossier choisi");
             return;
         }
 
+        var folder = picked.Path!;
         var clock = System.Diagnostics.Stopwatch.StartNew();
         var path = Path.Combine(folder, ScanFileNames.Build(false, ".pdf"));
         using var critical = _critical.Begin("enregistrement du PDF en cours");
@@ -959,7 +980,11 @@ public partial class ScanViewModel : ObservableObject
         }
     }
 
-    private static async Task<string?> PickFolderAsync()
+    // Sélecteur de dossier sans exception vers l'appelant : un dossier refusé par Windows donne Failed (tests n° 23, D-2).
+    private Task<FolderPick.Outcome> PickFolderAsync(string purpose) =>
+        FolderPick.PickAsync(ShowFolderPickerAsync, _logger, purpose);
+
+    private static async Task<string?> ShowFolderPickerAsync()
     {
         var picker = new FolderPicker();
         picker.FileTypeFilter.Add("*");
