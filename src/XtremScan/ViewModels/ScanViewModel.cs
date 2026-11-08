@@ -54,6 +54,9 @@ public partial class ScanViewModel : ObservableObject
         draftFlush.Register(FlushDraft);
         Pages.CollectionChanged += (_, _) => PersistOrDefer();
         LoadDraft();
+        // Après le brouillon : aperçus et copies d'affichage que le document en cours n'utilise pas, supprimés en fond
+        // (règle sûre : Services/PreviewCleanup.cs), sans bloquer le démarrage.
+        _ = PreviewCleanup.StartAsync(Pages.Select(page => page.JpegPath).ToList());
     }
 
     public ObservableCollection<DocumentPage> Pages { get; } = [];
@@ -551,13 +554,14 @@ public partial class ScanViewModel : ObservableObject
         }
 
         var clock = System.Diagnostics.Stopwatch.StartNew();
-        Directory.CreateDirectory(folder);
         var path = Path.Combine(folder, ScanFileNames.Build(false, ".pdf"));
         using var critical = _critical.Begin("enregistrement du PDF en cours");
         try
         {
             IsBusy = true;
             Error = null;
+            // Dans le try : un dossier refusé donne le message d'échec, pas une exception non gérée.
+            Directory.CreateDirectory(folder);
             var specs = new List<PdfPageSpec>(Pages.Count);
             for (var index = 0; index < Pages.Count; index++)
             {
@@ -1077,7 +1081,7 @@ public partial class ScanViewModel : ObservableObject
                 File.Delete(path);
             }
         }
-        catch (IOException exception)
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
             // Méthode statique : journal du module par AppLog. Le fichier reste ; la suite continue.
             AppLog.For(nameof(ScanViewModel)).Evt(LogEvents.PageRemove, LogCategories.Document, "fichier-garde")

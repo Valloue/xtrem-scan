@@ -108,9 +108,10 @@ public static class PngWriter
                 File.Delete(path);
             }
         }
-        catch (IOException exception)
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
-            // Fichier temporaire (.idat) : journal du module par AppLog, sans chemin. Le fichier reste ; la suite continue.
+            // Fichier temporaire (.idat, à côté du PNG, dans le dossier choisi) : journal du module par AppLog ; le chemin
+            // que cite le message .NET y est masqué (<chemin>). Le fichier reste ; la suite continue.
             AppLog.For(nameof(PngWriter)).Evt(LogEvents.Export, LogCategories.Scan, "fichier-garde")
                 .Warning(exception, "Fichier temporaire impossible à supprimer");
         }

@@ -12,7 +12,7 @@ namespace Xtrem.Logging;
 public static class XtremLog
 {
     /// <summary>Numéro du module (écrit sur la ligne de démarrage). Garder égal à <c>&lt;Version&gt;</c> du csproj.</summary>
-    public const string ModuleVersion = "1.4.6";
+    public const string ModuleVersion = "1.4.7";
 
     /// <summary>Version du schéma du .clef. À incrémenter si un champ change de nom ou de sens.</summary>
     public const string FormatVersion = "2";
@@ -65,7 +65,7 @@ public static class XtremLog
                 retainedFileCountLimit: options.RetainedFiles,
                 shared: true)
             .WriteTo.File(
-                new ScrubbingTextFormatter(new ExpressionTemplate(ClefTemplate), scrubber),
+                new ScrubbingTextFormatter(new ExpressionTemplate(ClefTemplate), scrubber, json: true),
                 Path.Combine(logDirectory, LogPaths.ClefFilePattern),
                 rollingInterval: RollingInterval.Day,
                 retainedFileCountLimit: options.RetainedFiles,
@@ -140,7 +140,7 @@ public static class XtremLog
         }
         catch
         {
-            // Pas de racine déduite : les chemins utilisateur restent masqués par le scrub.
+            // Pas de racine déduite : les chemins absolus restent masqués par le scrub (<chemin>).
         }
 
         return null;

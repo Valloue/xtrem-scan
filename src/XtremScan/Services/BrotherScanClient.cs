@@ -361,7 +361,7 @@ public sealed class BrotherScanClient
                 File.Delete(path);
             }
         }
-        catch (IOException exception)
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
             // Méthode statique : journal du module par AppLog, sans chemin. Le fichier reste ; la suite continue.
             AppLog.For(nameof(BrotherScanClient)).Evt(LogEvents.AcquireFile, LogCategories.Scan, "fichier-garde")

@@ -168,7 +168,7 @@ public sealed class ScannerService : IScannerService
                 File.Delete(path);
             }
         }
-        catch (IOException exception)
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
             // Méthode statique : journal du module par AppLog, sans chemin. Le fichier reste ; la suite continue.
             AppLog.For(nameof(ScannerService)).Evt(LogEvents.Export, LogCategories.Scan, "fichier-garde")

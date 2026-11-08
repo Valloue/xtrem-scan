@@ -1,87 +1,83 @@
-# Privé / local (non publié sur GitHub)
-.claude/
-docs/
-PROJECT_CONTEXT.md
-README.md
-run.bat
-BUILD-SETUP.bat
-tests/
-web/
-Installer/
+# .gitignore d'une app de la suite Xtrem (modele copie depuis Commun).
+# Attention : ne PAS ignorer "build/" en general : src/Xtrem.Logging/build/ (props/targets) doit etre suivi.
 
-# Build
+# --- Sorties de build ---
 bin/
 obj/
-[Bb]uild/
 [Oo]ut/
 x64/
 x86/
 ARM64/
+.vs/
 *.user
 *.suo
 *.userosscache
 *.sln.docstates
-.vs/
 *.nupkg
 project.lock.json
 artifacts/
+TestResults/
 
-# Publish / installer
+# --- Publication / installeur ---
 publish/
 Installer/Output/
+web/downloads/files/
 *.exe
 *.msi
 *.msix
 *.appx
+*.appxbundle
 
-# Logs & local data
+# --- Journaux et donnees locales ---
+# "/logs/" ancre a la racine : un "logs/" general masquerait .claude/skills/logs/ (skill du depot).
 *.log
-logs/
-.DS_Store
-Thumbs.db
+/logs/
+*.clef
 
-# Secrets / env
+# --- Secrets / environnement (jamais dans le depot) ---
 .env
 .env.*
 !.env.example
 *.pem
 *.pfx
+*.p12
+*.snk
+*.key
 secrets/
 **/appsettings.*.local.json
 
-# IDE
+# --- IDE ---
 .idea/
 *.swp
 *~
 
-# OS
+# --- OS ---
+.DS_Store
+Thumbs.db
 desktop.ini
 
-# Nextcloud / sync noise
+# --- Nextcloud / bruit de synchronisation ---
 .~lock.*
 *.tmp
-
-# --- Ajouts du modele Commun (grosse mise a jour, lot D2, 2026-11-01) : aucune ligne retiree ---
-# Module de journal : son dossier build/ (props, targets, globalconfig) doit rester suivi malgre "[Bb]uild/" ci-dessus.
-!src/Xtrem.Logging/build/
-TestResults/
-web/downloads/files/
-*.appxbundle
-/logs/
-*.clef
-*.p12
-*.snk
-*.key
 *.part
 .sync_*.db*
 .owncloudsync.log
-# Fichiers qui ne font pas partie de l'app (restent locaux, jamais dans le depot).
+
+# --- Fichiers qui ne font pas partie de l'app (restent locaux, jamais dans le depot) ---
+# Outils IA, docs internes, scripts de build / publication, site local et modele Commun.
 /.claude
 /.vscode
 /docs
 /tests
 /tools
 /web
-/equipe
+BUILD-SETUP.bat
 CLAUDE.md
 Nouvelle-App.bat
+run.bat
+
+# --- Propres a Xtrem Scan ---
+# Notes de travail locales : jamais dans le depot.
+/equipe
+# PROJECT_CONTEXT.md : suivi interne du projet, garde en local (exception a l'alignement sur le modele, qui le suit).
+PROJECT_CONTEXT.md

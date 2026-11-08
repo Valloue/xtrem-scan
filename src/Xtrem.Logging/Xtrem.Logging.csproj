@@ -9,7 +9,7 @@
     <RootNamespace>Xtrem.Logging</RootNamespace>
     <AssemblyName>Xtrem.Logging</AssemblyName>
     <!-- Version PROPRE au module (écrite sur la ligne de démarrage) : à garder égale à XtremLog.ModuleVersion. -->
-    <Version>1.4.6</Version>
+    <Version>1.4.7</Version>
     <Deterministic>true</Deterministic>
     <!-- Mêmes réglages de PDB que les apps (build/Xtrem.Logging.props), que le module n'importe pas :
          PDB dans la DLL (fichier:ligne dans les traces de l'app installée, pas de .pdb séparé dans le Setup)
