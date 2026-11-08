@@ -381,6 +381,11 @@ public partial class ScanViewModel : ObservableObject
             return;
         }
 
+        // Statut et erreur remis à zéro au clic, avant le sélecteur, comme pour « Enregistrer le PDF » : une annulation
+        // ne laisse jamais le message d'un coup précédent (tests n° 24, D-3). Une acquisition en cours n'arrive pas ici
+        // (garde IsBusy ci-dessus, commande désactivée pendant son exécution) : son statut n'est pas effacé.
+        Status = "";
+        Error = null;
         var buildingPdf = !preview && SelectedFormat?.Id == ScanFormats.Pdf;
         string directory;
         if (preview)
