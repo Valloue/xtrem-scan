@@ -44,7 +44,7 @@ public partial class App : Application
 
     public App()
     {
-        // 0. DllImport de l'app (cfgmgr32, wintrust) : toujours depuis System32, jamais le dossier de l'exe.
+        // 0. DllImport de l'app (wintrust, dwmapi, cfgmgr32) : toujours depuis System32, jamais le dossier de l'exe.
         NativeLibraryPolicy.Install(typeof(App).Assembly);
 
         // 1. Journal en premier : un échec plus loin est déjà tracé.

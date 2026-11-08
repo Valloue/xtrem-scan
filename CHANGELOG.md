@@ -1,3 +1,4 @@
+0.12.0 — 2026-11-08 — fonctionnalité — mise à jour automatique depuis la fenêtre principale (installateur signé, vérifié avant l'installation, jamais pendant un scan, un enregistrement ou une reconnaissance de texte) ; acceptation des conditions d'utilisation à l'installation ; thème Système, Clair ou Sombre (sombre par défaut) ; envoi de données d'usage anonymes, sans aucune page scannée, désactivable dans Réglages → Options avancées ; journal détaillé sur le PC ; réglages et document en cours repris d'une version 0.11.
 0.11.5 — 2026-10-14 — correctif — version de travail, jamais publiée en ligne (la version téléchargeable reste 0.11.0).
 0.11.0 — 2026-10-11 — fonctionnalité — version publiée sur https://xtrem.valloue.fr/xtremscan/downloads/, sans mise à jour automatique.
 
