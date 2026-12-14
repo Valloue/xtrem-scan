@@ -74,7 +74,7 @@ internal static class SystemContext
             if (Interlocked.Exchange(ref _warnedGpu, 1) == 0)
             {
                 log.ForContext("EventCode", $"{prefix}-SYS-GPU").ForContext("Category", "system")
-                    .ForContext("Result", "indisponible").ForContext("ExType", ex.GetType().FullName)
+                    .ForContext("Result", "indisponible").ForContext("ErrorType", ex.GetType().FullName)
                     .Information("GPU indisponible : {Reason}", ex.Message);
             }
 

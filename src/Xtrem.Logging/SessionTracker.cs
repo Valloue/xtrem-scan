@@ -86,7 +86,7 @@ public sealed class SessionTracker : IDisposable
         catch (Exception ex)
         {
             _log.ForContext("EventCode", $"{_prefix}-LIFE-004").ForContext("Category", "cycle")
-                .ForContext("Result", "degrade").ForContext("ExType", ex.GetType().FullName)
+                .ForContext("Result", "degrade").ForContext("ErrorType", ex.GetType().FullName)
                 .Warning("Détection des sessions précédentes impossible : {Reason}", ex.Message);
         }
 

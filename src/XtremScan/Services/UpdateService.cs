@@ -18,7 +18,12 @@ public interface IUpdateService
     /// <summary>GET du manifeste. Null si à jour, manifeste refusé ou réseau absent (jamais d'exception, sauf annulation).</summary>
     Task<UpdateCheckResult?> CheckForUpdateAsync(CancellationToken cancellationToken = default);
 
-    /// <summary>Télécharge le Setup vers le cache (<c>.part</c> puis renommage). Null si échec. Cache valide réutilisé.</summary>
+    /// <summary>
+    /// Télécharge le Setup vers le cache (<c>.part</c> puis renommage). Null si le téléchargement échoue (réseau, HTTP,
+    /// disque). Cache valide réutilisé. Le SHA-256 du fichier reçu n'est PAS contrôlé ici : appeler ensuite
+    /// <see cref="VerifyHashAsync"/> (obligatoire), qui supprime un fichier non conforme — l'appelant distingue ainsi
+    /// « téléchargement échoué » de « fichier non conforme ».
+    /// </summary>
     Task<string?> DownloadAsync(UpdateCheckResult update, IProgress<double>? progress = null, CancellationToken cancellationToken = default);
 
     /// <summary>Recalcule le SHA-256 du fichier. Différent de l'attendu → fichier supprimé, false.</summary>
@@ -65,6 +70,8 @@ public sealed partial class UpdateService : IUpdateService, IDisposable
     internal static readonly TimeSpan StallTimeout = TimeSpan.FromSeconds(60);
     private const int MaxRedirects = 3;
     private const int Win32ErrorCancelled = 1223;
+    // Code de sortie d'Inno Setup : installation annulée avant de commencer (en /VERYSILENT : UAC refusée).
+    private const int InnoExitCancelledBeforeInstall = 2;
 
     private static readonly JsonSerializerOptions Json = new() { PropertyNameCaseInsensitive = true };
 
@@ -130,8 +137,8 @@ public sealed partial class UpdateService : IUpdateService, IDisposable
             if (!response.IsSuccessStatusCode)
             {
                 _logger.LogEvt(LogLevel.Warning, LogEvents.UpdateCheck, LogCategories.Update, "http-erreur",
-                    "Manifeste de mise à jour indisponible : HTTP {StatusCode}, nouvel essai au prochain démarrage",
-                    (int)response.StatusCode);
+                    "Manifeste de mise à jour indisponible : HTTP {StatusCode} sur {ManifestUrl}, nouvel essai au prochain démarrage",
+                    (int)response.StatusCode, ManifestUrl);
                 return null;
             }
 
@@ -141,16 +148,16 @@ public sealed partial class UpdateService : IUpdateService, IDisposable
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
             _logger.LogEvt(LogLevel.Warning, LogEvents.UpdateCheck, LogCategories.Update, "timeout",
-                "Manifeste de mise à jour sans réponse en {TimeoutS} s, nouvel essai au prochain démarrage",
-                (int)CheckTimeout.TotalSeconds);
+                "Manifeste de mise à jour sans réponse en {TimeoutS} s ({ManifestUrl}), nouvel essai au prochain démarrage",
+                (int)CheckTimeout.TotalSeconds, ManifestUrl);
             return null;
         }
         catch (HttpRequestException ex)
         {
             // Réseau absent ou serveur injoignable : attendu, une ligne sans pile d'appels.
             _logger.LogEvt(LogLevel.Warning, LogEvents.UpdateCheck, LogCategories.Update, "reseau",
-                "Manifeste de mise à jour injoignable ({ExType} : {Reason}), nouvel essai au prochain démarrage",
-                ex.GetType().Name, ex.HttpRequestError.ToString());
+                "Manifeste de mise à jour injoignable ({ErrorType} : {Reason}) sur {ManifestUrl}, nouvel essai au prochain démarrage",
+                ex.GetType().Name, ex.HttpRequestError.ToString(), ManifestUrl);
             return null;
         }
         catch (JsonException ex)
@@ -210,7 +217,7 @@ public sealed partial class UpdateService : IUpdateService, IDisposable
             if (!response.IsSuccessStatusCode)
             {
                 _logger.LogEvt(LogLevel.Warning, LogEvents.UpdateDownload, LogCategories.Update, "http-erreur",
-                    "Téléchargement de la mise à jour refusé : HTTP {StatusCode}", (int)response.StatusCode);
+                    "Téléchargement de la mise à jour refusé : HTTP {StatusCode} sur {DownloadUrl}", (int)response.StatusCode, update.DownloadUrl);
                 return null;
             }
 
@@ -247,14 +254,8 @@ public sealed partial class UpdateService : IUpdateService, IDisposable
                 await output.FlushAsync(stall.Token).ConfigureAwait(false);
             }
 
-            if (await HashMatchesAsync(part, update.Sha256, cancellationToken).ConfigureAwait(false) != true)
-            {
-                DeleteQuietly(part);
-                _logger.LogEvt(LogLevel.Error, LogEvents.UpdateVerify, LogCategories.Security, "mismatch",
-                    "SHA-256 du Setup téléchargé différent du manifeste : fichier supprimé, aucune installation");
-                return null;
-            }
-
+            // SHA-256 contrôlé par VerifyHashAsync (étape suivante, obligatoire) : un fichier non conforme y est supprimé
+            // et l'appelant l'annonce comme tel, au lieu d'un « téléchargement n'a pas abouti ». Re-hash aussi à l'installation.
             File.Move(part, target, overwrite: true);
             progress?.Report(1);
             _logger.LogEvt(LogLevel.Information, LogEvents.UpdateDownload, LogCategories.Update, "ok",
@@ -281,7 +282,7 @@ public sealed partial class UpdateService : IUpdateService, IDisposable
         {
             DeleteQuietly(part);
             _logger.LogEvt(LogLevel.Warning, LogEvents.UpdateDownload, LogCategories.Update, "echec",
-                "Téléchargement de la mise à jour interrompu ({ExType} : {Reason}), nouvel essai au prochain démarrage",
+                "Téléchargement de la mise à jour interrompu ({ErrorType} : {Reason}), nouvel essai au prochain démarrage",
                 ex.GetType().Name,
                 // Le message d'une IOException contient souvent le chemin complet (profil utilisateur) : type + HResult seulement.
                 ex is HttpRequestException http ? http.HttpRequestError.ToString() : "0x" + ex.HResult.ToString("X8"));
@@ -325,7 +326,8 @@ public sealed partial class UpdateService : IUpdateService, IDisposable
 
         if (_activity.IsBusy)
         {
-            _logger.LogEvt(LogLevel.Warning, LogEvents.UpdateInstall, LogCategories.Update, "refuse-activite",
+            // Refus voulu, expliqué par le bandeau : Information, jamais Warning (rule logs.md § Lu par le récap).
+            _logger.LogEvt(LogLevel.Information, LogEvents.UpdateInstall, LogCategories.Update, "refuse-activite",
                 "Installation refusée : activité critique en cours ({BusyReason})", _activity.BusyReason ?? "non précisée");
             return UpdateInstallResult.CriticalActivity;
         }
@@ -389,7 +391,8 @@ public sealed partial class UpdateService : IUpdateService, IDisposable
         catch (Win32Exception ex) when (ex.NativeErrorCode == Win32ErrorCancelled)
         {
             held.Dispose();
-            _logger.LogEvt(LogLevel.Warning, LogEvents.UpdateInstall, LogCategories.Update, "uac-refuse",
+            // Choix de l'utilisateur (UAC refusée), l'app continue : Information (rule logs.md § Lu par le récap).
+            _logger.LogEvt(LogLevel.Information, LogEvents.UpdateInstall, LogCategories.Update, "uac-refuse",
                 "Installation annulée : autorisation Windows refusée (Win32 {Win32Error}), l'app continue", ex.NativeErrorCode);
             return UpdateInstallResult.UacCancelled;
         }
@@ -450,8 +453,20 @@ public sealed partial class UpdateService : IUpdateService, IDisposable
             return;
         }
 
-        _logger.LogEvt(LogLevel.Warning, LogEvents.UpdateInstall, LogCategories.Update, "non-installe",
-            "Installeur arrêté sans installer (code {ExitCode} : autorisation Windows refusée ou échec), l'app continue", exitCode);
+        // Code de sortie = la mesure qui tranche (rule logs.md § Lu par le récap). Code 2 d'Inno Setup : annulé avant le
+        // début de l'installation ; en /VERYSILENT il n'y a ni page ni bouton Annuler, c'est le refus de l'UAC par
+        // l'utilisateur → choix de l'utilisateur, Information. Tout autre code (échec de l'installeur) → Warning.
+        if (exitCode == InnoExitCancelledBeforeInstall)
+        {
+            _logger.LogEvt(LogLevel.Information, LogEvents.UpdateInstall, LogCategories.Update, "uac-refuse",
+                "Installeur arrêté avant d'installer (code {ExitCode} : autorisation Windows refusée), l'app continue", exitCode);
+        }
+        else
+        {
+            _logger.LogEvt(LogLevel.Warning, LogEvents.UpdateInstall, LogCategories.Update, "non-installe",
+                "Installeur arrêté sans installer (code {ExitCode} : échec de l'installeur), l'app continue", exitCode);
+        }
+
         InstallerEnded?.Invoke(this, UpdateInstallResult.NotInstalled);
     }
 
@@ -516,8 +531,15 @@ public sealed partial class UpdateService : IUpdateService, IDisposable
         && string.IsNullOrEmpty(uri.UserInfo);
 
     /// <summary>Champ <c>file</c> du manifeste → URL du Setup (relatif résolu contre <see cref="DownloadRoot"/>).</summary>
-    internal static Uri? ResolveDownloadUri(string? file)
+    internal static Uri? ResolveDownloadUri(string? file) => ResolveDownloadUri(file, out _);
+
+    /// <summary>
+    /// Même chose, avec la raison du refus (<paramref name="refusal"/>) : <c>illisible</c> (champ vide ou URL mal formée),
+    /// <c>hote</c> (pas HTTPS ou hôte hors liste), <c>chemin</c> (segment <c>..</c> ou <c>.</c>, ou hors du dossier de l'app).
+    /// </summary>
+    internal static Uri? ResolveDownloadUri(string? file, out string refusal)
     {
+        refusal = "illisible";
         if (string.IsNullOrWhiteSpace(file))
             return null;
 
@@ -533,16 +555,22 @@ public sealed partial class UpdateService : IUpdateService, IDisposable
             return null;
         }
 
+        refusal = "hote";
         if (!IsAllowedUri(candidate))
             return null;
 
         // Durcissement : jamais de segment « .. » et le chemin reste sous le dossier de l'app (DownloadRoot).
+        refusal = "chemin";
         if (text.Split('/').Any(segment => segment == ".." || segment == "."))
             return null;
         var rootPath = new Uri(DownloadRoot).AbsolutePath;
         var isUnderRoot = candidate.AbsolutePath.StartsWith(rootPath, StringComparison.Ordinal)
             && !candidate.AbsolutePath.Contains("/../", StringComparison.Ordinal);
-        return isUnderRoot ? candidate : null;
+        if (!isUnderRoot)
+            return null;
+
+        refusal = string.Empty;
+        return candidate;
     }
 
     /// <summary>Nom du Setup tiré de l'URL : lettres, chiffres, <c>.</c>, <c>_</c>, <c>-</c>, extension <c>.exe</c>.</summary>
@@ -594,11 +622,18 @@ public sealed partial class UpdateService : IUpdateService, IDisposable
             return null;
         }
 
-        var uri = ResolveDownloadUri(release.File);
+        var uri = ResolveDownloadUri(release.File, out var refusal);
         if (uri is null)
         {
+            // Message selon la raison : un « .. » refusé n'est pas un problème d'hôte.
+            var why = refusal switch
+            {
+                "hote" => "HTTPS et hôte " + AllowedHost + " exigés",
+                "chemin" => "chemin hors du dossier de l'app ou segment « .. » / « . »",
+                _ => "champ « file » vide ou adresse mal formée"
+            };
             _logger.LogEvt(LogLevel.Warning, LogEvents.UpdateCheck, LogCategories.Security, "url-refusee",
-                "URL du Setup {LatestVersion} refusée (HTTPS et hôte {AllowedHost} exigés)", latest, AllowedHost);
+                "URL du Setup {LatestVersion} refusée ({Refusal} : {RefusalDetail})", latest, refusal, why);
             return null;
         }
 
@@ -723,7 +758,7 @@ public sealed partial class UpdateService : IUpdateService, IDisposable
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             _logger.LogEvt(LogLevel.Debug, LogEvents.UpdateVerify, LogCategories.Update, "illisible",
-                "Lecture du Setup impossible pour le SHA-256 ({ExType})", ex.GetType().Name);
+                "Lecture du Setup impossible pour le SHA-256 ({ErrorType})", ex.GetType().Name);
             return null;
         }
     }
@@ -745,7 +780,7 @@ public sealed partial class UpdateService : IUpdateService, IDisposable
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             _logger.LogEvt(LogLevel.Debug, LogEvents.UpdateVerify, LogCategories.Update, "illisible",
-                "Ouverture du Setup impossible ({ExType})", ex.GetType().Name);
+                "Ouverture du Setup impossible ({ErrorType})", ex.GetType().Name);
             return null;
         }
     }
@@ -780,7 +815,7 @@ public sealed partial class UpdateService : IUpdateService, IDisposable
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             _logger.LogEvt(LogLevel.Debug, LogEvents.UpdateCache, LogCategories.Update, "echec",
-                "Nettoyage du cache de mise à jour impossible ({ExType})", ex.GetType().Name);
+                "Nettoyage du cache de mise à jour impossible ({ErrorType})", ex.GetType().Name);
         }
     }
 

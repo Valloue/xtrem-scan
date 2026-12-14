@@ -156,9 +156,12 @@ public sealed class Scrubber
     public Scrubber(string? sourceRoot)
     {
         var roots = new List<string>();
-        if (!string.IsNullOrWhiteSpace(sourceRoot))
+        // Module 1.4.9 : une racine vide après TrimEnd (« \ », « / ») ou réduite à un disque (« C: ») est ignorée.
+        // Vide, string.Replace levait une exception à chaque ligne, avalée par Serilog : plus aucun journal
+        // (audit de XtremSSH, A-13) ; un disque entier remplacerait « C: » dans tout le texte.
+        var trimmed = sourceRoot?.TrimEnd('\\', '/').Trim() ?? "";
+        if (trimmed.Length > 2)
         {
-            var trimmed = sourceRoot.TrimEnd('\\', '/');
             roots.Add(trimmed);
             roots.Add(trimmed.Replace("\\", "\\\\", StringComparison.Ordinal)); // forme JSON échappée
         }

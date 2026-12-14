@@ -93,11 +93,20 @@ public sealed class LogOperation
         _log.ForContext("Result", "echec").ForContext("DurationMs", _clock.ElapsedMilliseconds)
             .Write(level, exception, "{Operation} : échec ({Reason})", _name, reason);
 
-    /// <summary>Une reprise va être tentée. À faire suivre de <see cref="RetryOutcome"/>.</summary>
+    /// <summary>
+    /// Une reprise va être tentée. À faire suivre de <see cref="RetryOutcome"/>. DEBUG (module 1.4.8) : une reprise
+    /// intermédiaire n'est pas encore un échec, son issue normale est la réussite ; l'échec final passe par
+    /// <see cref="Fail"/> (WARN / ERROR), la réussite par <see cref="RetryOutcome"/> (INFO).
+    /// </summary>
     public void Retry(int attempt, string reason) =>
         _log.ForContext("Result", "reprise")
-            .Warning("{Operation} : reprise {Attempt} ({Reason})", _name, attempt, reason);
+            .Debug("{Operation} : reprise {Attempt} ({Reason})", _name, attempt, reason);
 
+    /// <summary>
+    /// Issue d'une reprise : réussie → INFO (retour à la normale de l'opération) ; échouée → DEBUG (module 1.4.8 :
+    /// échec intermédiaire, d'autres reprises ou l'échec final <see cref="Fail"/> suivent ; le récap des journaux
+    /// ne doit retenir que l'échec final).
+    /// </summary>
     public void RetryOutcome(int attempt, bool succeeded)
     {
         var log = _log.ForContext("Result", succeeded ? "reprise-ok" : "reprise-echec")
@@ -105,7 +114,7 @@ public sealed class LogOperation
         if (succeeded)
             log.Information("{Operation} : reprise {Attempt} réussie", _name, attempt);
         else
-            log.Warning("{Operation} : reprise {Attempt} échouée", _name, attempt);
+            log.Debug("{Operation} : reprise {Attempt} échouée", _name, attempt);
     }
 }
 
@@ -131,7 +140,9 @@ public static class OncePerSession
 
         var tagged = log.Evt(code, category, "attendu");
         if (cause is not null)
-            tagged = tagged.ForContext("ExType", cause.GetType().FullName).ForContext("ExMessage", cause.Message);
+            // ErrorType / ErrorMessage, jamais ExType / ExMessage (module 1.4.8) : ces deux-là sont les champs exType / exMsg
+            // d'une exception jointe, et le tri du récap retiendrait la ligne comme « exception_traitee » (rule logs.md).
+            tagged = tagged.ForContext("ErrorType", cause.GetType().FullName).ForContext("ErrorMessage", cause.Message);
 
         tagged.Write(level, template);
         return true;
@@ -141,6 +152,8 @@ public static class OncePerSession
 /// <summary>
 /// Échecs d'API native. <c>GetLastError</c> n'a de sens que pour les API déclarées <c>SetLastError = true</c> :
 /// pour les autres (ex. <c>SetForegroundWindow</c>) le code lu serait faux, on écrit une cause lisible.
+/// Code en décimal ET en hexa (<c>Win32ErrorHex</c>, module 1.4.2, rétabli en 1.4.8) : un HRESULT ou un code DDC/CI
+/// est négatif en décimal et ne se cherche qu'en hexa.
 /// </summary>
 public static class NativeCalls
 {
@@ -156,8 +169,10 @@ public static class NativeCalls
         {
             var code = Marshal.GetLastPInvokeError();
             var message = new System.ComponentModel.Win32Exception(code).Message;
+            var hex = "0x" + code.ToString("X8", System.Globalization.CultureInfo.InvariantCulture);
             tagged.ForContext("Win32Error", code)
-                .Write(level, "Échec de l'API {Api} : code Win32 {Win32Error} ({Win32Message})", api, code, message);
+                .ForContext("Win32ErrorHex", hex)
+                .Write(level, "Échec de l'API {Api} : code Win32 {Win32Error} ({Win32ErrorHex}, {Win32Message})", api, code, hex, message);
         }
         else
         {

@@ -73,7 +73,21 @@ public static class DraftStore
             }
 
             var pages = JsonSerializer.Deserialize<List<DraftPage>>(File.ReadAllText(FilePath)) ?? [];
-            var kept = pages.Where(page => !string.IsNullOrWhiteSpace(page.File) && File.Exists(Path.Combine(AppPaths.Document, page.File))).ToList();
+
+            // Une page ne cite qu'un nom de fichier seul, comme l'écrit PersistDraft (T-APP-DRAFT-NOM) : un session.json
+            // modifié ne peut pas désigner un fichier hors de document\ que « Retirer la page » ou « Nouveau document »
+            // supprimerait ensuite. Page refusée = jamais chargée, son fichier jamais touché ; le brouillon est réécrit
+            // une fois sans elle (corrected), donc un seul WARN. Ni nom ni chemin au journal : le nombre seulement.
+            var refused = pages.Count(page => !string.IsNullOrWhiteSpace(page.File) && !IsPlainFileName(page.File));
+            if (refused > 0)
+            {
+                AppLog.For(nameof(DraftStore)).Evt(LogEvents.Draft, LogCategories.Security, "refuse").Warning(
+                    "Brouillon : {Refused} page(s) refusée(s), leur fichier n'est pas un nom seul (dossier, lecteur ou « .. ») ; fichier jamais touché",
+                    refused);
+                corrected = true;
+            }
+
+            var kept = pages.Where(page => IsPlainFileName(page.File) && File.Exists(Path.Combine(AppPaths.Document, page.File))).ToList();
             var fields = new SortedSet<string>(StringComparer.Ordinal);
             var fixedPages = kept.Count(page => Sanitize(page, fields));
             if (fixedPages > 0)
@@ -93,6 +107,16 @@ public static class DraftStore
             return [];
         }
     }
+
+    /// <summary>
+    /// Vrai si <paramref name="file"/> est un nom de fichier seul, tel que l'écrit le brouillon : ni dossier (<c>\</c>,
+    /// <c>/</c>), ni lecteur ou flux (<c>:</c>), ni <c>.</c> / <c>..</c>, ni caractère interdit dans un nom de fichier.
+    /// </summary>
+    internal static bool IsPlainFileName(string? file) =>
+        !string.IsNullOrWhiteSpace(file)
+        && file is not "." and not ".."
+        && file.IndexOfAny(Path.GetInvalidFileNameChars()) < 0
+        && string.Equals(Path.GetFileName(file), file, StringComparison.Ordinal);
 
     /// <summary>
     /// Ramène dans des limites sûres les valeurs d'une page relue (fichier modifié à la main, abîmé, ancienne version).

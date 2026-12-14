@@ -167,6 +167,14 @@ public partial class App : Application
         {
             _windowsSessionEnding = true;
             _host.Session.NoteWindowsSessionEnding();
+            // Windows termine le process peu après WM_ENDSESSION, sans attendre la fermeture de la fenêtre :
+            // arrêt propre tout de suite, réglages sauvés et LIFE-002 écrits en premier (AppLifetime, raison « windows »),
+            // puis les arrêts inscrits (brouillon compris). Sans cela : LIFE-005 puis plus rien, et LIFE-003 WARN
+            // « fin-session-windows » au lancement suivant (modèle de Commun, Xtrem Video Downloader, 2026-11-25).
+            // Fenêtre fermée ensuite par Windows : Stop ne refait rien.
+            _logger.LogEvt(LogLevel.Information, LogEvents.AppClose, LogCategories.App, "windows",
+                "Fin de session Windows : arrêt de l'app");
+            _lifetime.Stop("windows");
         }, () =>
         {
             // Fermeture demandée par un installeur (Restart Manager, ENDSESSION_CLOSEAPP) : en pratique la mise à jour
@@ -187,6 +195,9 @@ public partial class App : Application
 
     private void OnMainWindowClosed(object sender, WindowEventArgs args)
     {
+        if (_lifetime.IsStopping)
+            return; // arrêt déjà fait (fin de session Windows, mise à jour) : journal fermé, rien à refaire
+
         var reason = _windowsSessionEnding ? "windows" : "utilisateur";
         _logger.LogEvt(LogLevel.Information, LogEvents.AppClose, LogCategories.App, reason,
             "Fermeture de la fenêtre principale ({ShutdownReason})", reason);

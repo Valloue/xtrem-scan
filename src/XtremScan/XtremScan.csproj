@@ -22,8 +22,8 @@
     <WinUISDKReferences>false</WinUISDKReferences>
     <WindowsPackageType>None</WindowsPackageType>
     <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
-    <!-- true : l'outillage MSIX du projet unique génère resources.pri (XAML, styles) à partir de
-         Package.appxmanifest même en mode non empaqueté. Voir docs/files/App.md. -->
+    <!-- true : l'outillage MSIX du projet unique génère l'index des ressources (XAML, styles), $(AssemblyName).pri,
+         à partir de Package.appxmanifest même en mode non empaqueté. Voir docs/files/App.md. -->
     <EnableMsixTooling>true</EnableMsixTooling>
 
     <!-- Jamais de trimming (D-PUB-NOTRIM) : réflexion JSON, DI, WinRT -->
@@ -87,6 +87,18 @@
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
   </ItemGroup>
+
+  <!-- Le build produit $(AssemblyName).pri. Un resources.pri resté à côté (ancien build, copie ramenée par la
+       synchronisation) est lu AVANT lui par une app non empaquetée : XAML d'un autre build, plantage au démarrage
+       (XamlParseException « XAML parsing failed »). Retiré de la sortie et de la publication (modèle de Commun). -->
+  <Target Name="RemoveStaleResourcesPri" AfterTargets="Build;Publish">
+    <ItemGroup>
+      <StaleResourcesPri Include="$(OutDir)resources.pri" Condition="Exists('$(OutDir)resources.pri') And Exists('$(OutDir)$(AssemblyName).pri')" />
+      <StaleResourcesPri Include="$(PublishDir)resources.pri" Condition="'$(PublishDir)' != '' And Exists('$(PublishDir)resources.pri') And Exists('$(PublishDir)$(AssemblyName).pri')" />
+    </ItemGroup>
+    <Message Importance="high" Text="resources.pri périmé retiré : @(StaleResourcesPri)" Condition="'@(StaleResourcesPri)' != ''" />
+    <Delete Files="@(StaleResourcesPri)" />
+  </Target>
 
   <!-- Métadonnées de build (arbre modifié, date UTC) lues par le journal : en fin. -->
   <Import Project="..\Xtrem.Logging\build\Xtrem.Logging.targets" />

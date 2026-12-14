@@ -59,6 +59,15 @@ public sealed class AppLifetime : IAppLifetime
         if (Interlocked.Exchange(ref _stopped, 1) == 1)
             return;
 
+        // Arrêt de Windows : le process est terminé quelques millisecondes après LIFE-005, en plein arrêt des services
+        // (constaté dans Xtrem Light, récap du 2026-10-30). Réglages sauvés et LIFE-002 écrits d'abord ; la fermeture
+        // du journal plus bas n'écrit pas une seconde ligne LIFE-002 (session déjà fermée).
+        if (reason == "windows")
+        {
+            _settings.Save();
+            _host.Session.Close(reason, exitCode);
+        }
+
         (string Name, Action Stop)[] stops;
         lock (_stops)
             stops = [.. _stops];

@@ -43,6 +43,7 @@ web/downloads/files/
 *.p12
 *.snk
 *.key
+*.pvk
 secrets/
 **/appsettings.*.local.json
 

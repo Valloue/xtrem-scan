@@ -12,7 +12,7 @@ namespace Xtrem.Logging;
 public static class XtremLog
 {
     /// <summary>Numéro du module (écrit sur la ligne de démarrage). Garder égal à <c>&lt;Version&gt;</c> du csproj.</summary>
-    public const string ModuleVersion = "1.4.7";
+    public const string ModuleVersion = "1.4.9";
 
     /// <summary>Version du schéma du .clef. À incrémenter si un champ change de nom ou de sens.</summary>
     public const string FormatVersion = "2";
@@ -125,16 +125,28 @@ public static class XtremLog
     }
 
     /// <summary>Remonte du fichier appelant jusqu'au dossier qui contient un .sln (sinon un .git).</summary>
-    private static string? GuessSourceRoot(string callerFile)
+    private static string? GuessSourceRoot(string callerFile) => GuessSourceRoot(callerFile, IsSourceRoot);
+
+    /// <summary>
+    /// Racine des sources devinée depuis le fichier appelant, par <paramref name="isSourceRoot"/>. Module 1.4.9 :
+    /// seulement pour un chemin avec lettre de lecteur (jamais le <c>/_/…</c> d'un build Release déterministe, qui
+    /// remontait jusqu'à la racine du disque courant), et jamais à la racine d'un disque. Un autre compte Windows
+    /// peut créer <c>C:\_\src\…</c> et <c>C:\.git</c> : la racine devenait <c>\</c>, vide après
+    /// <c>TrimEnd</c>, et le scrub levait une exception à chaque ligne (journal et télémétrie coupés en silence ;
+    /// audit de XtremSSH, A-13).
+    /// </summary>
+    internal static string? GuessSourceRoot(string callerFile, Func<string, bool> isSourceRoot)
     {
         try
         {
-            if (string.IsNullOrWhiteSpace(callerFile))
+            if (!HasDriveLetter(callerFile))
                 return null;
 
             for (var dir = Path.GetDirectoryName(callerFile); !string.IsNullOrEmpty(dir); dir = Path.GetDirectoryName(dir))
             {
-                if (Directory.EnumerateFiles(dir, "*.sln").Any() || Directory.Exists(Path.Combine(dir, ".git")))
+                if (IsDriveRoot(dir))
+                    break;
+                if (isSourceRoot(dir))
                     return dir;
             }
         }
@@ -145,6 +157,15 @@ public static class XtremLog
 
         return null;
     }
+
+    private static bool IsSourceRoot(string dir) =>
+        Directory.EnumerateFiles(dir, "*.sln").Any() || Directory.Exists(Path.Combine(dir, ".git"));
+
+    /// <summary>« X:\… » ou « X:/… » : chemin complet d'un disque local (ni <c>/_/</c>, ni UNC, ni relatif).</summary>
+    private static bool HasDriveLetter(string path) =>
+        path.Length >= 3 && char.IsAsciiLetter(path[0]) && path[1] == ':' && (path[2] == '\\' || path[2] == '/');
+
+    private static bool IsDriveRoot(string dir) => dir.TrimEnd('\\', '/').Length <= 2;
 }
 
 /// <summary>Logger et suivi de session créés ensemble.</summary>

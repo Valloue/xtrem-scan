@@ -282,7 +282,7 @@ public sealed class SettingsService : ISettingsService
         _fileNotRead = true;
         repaired = false;
         _logger.LogEvt(LogLevel.Warning, LogEvents.SettingsLoad, LogCategories.Settings, "verrouille",
-            "Réglages impossibles à ouvrir ({ExType}) après {Attempts} essais : valeurs par défaut pour cette session, envoi de télémétrie suspendu tant que le fichier ne se relit pas, fichier laissé intact et relu avant toute écriture",
+            "Réglages impossibles à ouvrir ({ErrorType}) après {Attempts} essais : valeurs par défaut pour cette session, envoi de télémétrie suspendu tant que le fichier ne se relit pas, fichier laissé intact et relu avant toute écriture",
             failure, LoadAttempts);
         return new AppSettings { TelemetryEnabled = false };
     }
@@ -427,13 +427,13 @@ public sealed class SettingsService : ISettingsService
         if (keepSessionValues)
         {
             _logger.LogEvt(LogLevel.Warning, LogEvents.SettingsLoad, LogCategories.Settings, "invalide",
-                "Réglages illisibles à la relecture ({ExType}) : valeurs de la session gardées et réécrites, ancien fichier conservé={Kept}",
+                "Réglages illisibles à la relecture ({ErrorType}) : valeurs de la session gardées et réécrites, ancien fichier conservé={Kept}",
                 exType, kept);
         }
         else
         {
             _logger.LogEvt(LogLevel.Warning, LogEvents.SettingsLoad, LogCategories.Settings, "invalide",
-                "Réglages illisibles ({ExType}) : valeurs par défaut, télémétrie coupée, ancien fichier conservé={Kept}",
+                "Réglages illisibles ({ErrorType}) : valeurs par défaut, télémétrie coupée, ancien fichier conservé={Kept}",
                 exType, kept);
         }
 
@@ -491,7 +491,7 @@ public sealed class SettingsService : ISettingsService
             {
                 _heldWriteLogged = true;
                 _logger.LogEvt(LogLevel.Warning, LogEvents.SettingsSave, LogCategories.Settings, "suspendu",
-                    "Réglages non écrits ({ExType}) : le fichier n'a pas pu être relu, il n'est pas écrasé ; la modification reste en mémoire, nouveaux essais seuls",
+                    "Réglages non écrits ({ErrorType}) : le fichier n'a pas pu être relu, il n'est pas écrasé ; la modification reste en mémoire, nouveaux essais seuls",
                     failure);
             }
             else if (!_retrying)
