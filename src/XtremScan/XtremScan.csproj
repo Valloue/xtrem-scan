@@ -35,7 +35,7 @@
     <LangVersion>preview</LangVersion>
 
     <!-- Version de l'app (D-VERSION) : AssemblyVersion et FileVersion en découlent (x.y.z.0). -->
-    <Version>0.12.2</Version>
+    <Version>0.12.3</Version>
     <!-- Modèle Commun seulement : le jeton n'est pas un numéro valide, ce repli permet la restauration NuGet. Inactif dans une app (Version = n.n.n). -->
     <Version Condition="!$([System.Text.RegularExpressions.Regex]::IsMatch('$(Version)', '^[0-9]+[.][0-9]+[.][0-9]+$'))">0.0.0</Version>
     <Product>Xtrem Scan</Product>

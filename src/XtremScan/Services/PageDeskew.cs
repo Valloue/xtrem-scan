@@ -7,29 +7,36 @@ using XtremScan.Scanning;
 namespace XtremScan.Services;
 
 /// <summary>
-/// Estime l'orientation avec Tesseract.
+/// Estime l'orientation avec Tesseract. Sens incertain : aucune estimation, la page reste comme elle est.
 /// L'angle fin suit les filets qui traversent la page. Sans filet, il suit la ligne de base du texte.
-/// Repli : recherche d'inclinaison sur l'encre. Le JPEG d'origine n'est pas modifié.
+/// Sans le français Tesseract : recherche d'inclinaison sur l'encre. Le JPEG d'origine n'est pas modifié.
 /// </summary>
 public static class PageDeskew
 {
     private static readonly Serilog.ILogger Log = AppLog.For(nameof(PageDeskew));
 
-    public static async Task<(int QuarterTurns, double SkewDegrees)> SuggestOrientationAsync(string path)
+    /// <summary>Quart de tour et inclinaison à appliquer. Nul quand le sens du texte n'est pas sûr : ne rien tourner.</summary>
+    public static async Task<(int QuarterTurns, double SkewDegrees)?> SuggestOrientationAsync(string path)
     {
         var file = Path.GetFileName(path);
         if (PageOcr.LanguageReady())
         {
             var suggestion = await SuggestByOcrAsync(path);
-            if (suggestion is not null)
+            if (suggestion is null)
             {
-                Log.Evt(LogEvents.OrientationEstimate, LogCategories.Document, "ocr").Debug(
-                    "Orientation OCR {File} → quart {Quarter}, inclinaison {Skew}°",
-                    file,
-                    suggestion.Value.QuarterTurns,
-                    suggestion.Value.SkewDegrees.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture));
-                return suggestion.Value;
+                // Ni les mots ni l'encre ne tranchent : Tesseract lit aussi le texte couché (même score pour deux sens
+                // voisins), et l'encre ne distingue pas le haut du bas. Deviner couchait une couverture de magazine.
+                Log.Evt(LogEvents.OrientationEstimate, LogCategories.Document, "incertain").Debug(
+                    "Orientation {File} incertaine, aucune rotation proposée", file);
+                return null;
             }
+
+            Log.Evt(LogEvents.OrientationEstimate, LogCategories.Document, "ocr").Debug(
+                "Orientation OCR {File} → quart {Quarter}, inclinaison {Skew}°",
+                file,
+                suggestion.Value.QuarterTurns,
+                suggestion.Value.SkewDegrees.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture));
+            return suggestion;
         }
 
         var (ink, width, height) = await ReadInkAsync(path);
@@ -111,7 +118,7 @@ public static class PageDeskew
     }
 
     /// <summary>
-    /// Lit la page dans les quatre orientations et garde celle où l'OCR trouve le plus de mots.
+    /// Le quart de tour vient du modèle d'orientation de Tesseract. Nul quand il n'est pas sûr du sens.
     /// L'angle fin vient des filets, des colonnes et des lignes de texte. Les aplats ne votent pas.
     /// </summary>
     private static async Task<(int QuarterTurns, double SkewDegrees)?> SuggestByOcrAsync(string path)
@@ -121,37 +128,14 @@ public static class PageDeskew
         var decodeWidth = decoded.Width;
         var decodeHeight = decoded.Height;
 
-        var upright = PageOcr.ReadUprightTurns(pixels, decodeWidth, decodeHeight);
-        var bestScore = 0d;
-        var bestTurns = upright?.QuarterTurns ?? 0;
-        (byte[] Pixels, int Width, int Height) best = default;
-        IReadOnlyList<PageOcr.PixelWord> bestWords = [];
-        if (upright is null)
-        {
-            for (var turn = 0; turn < 4; turn++)
-            {
-                var oriented = PagePreview.Orient(pixels, decodeWidth, decodeHeight, turn, 0);
-                var score = await Task.Run(() => PageOcr.ScoreWords(oriented.Pixels, oriented.Width, oriented.Height));
-                if (score.ConfidenceSum > bestScore)
-                {
-                    bestScore = score.ConfidenceSum;
-                    bestTurns = turn;
-                    best = oriented;
-                    bestWords = score.Words;
-                }
-            }
-        }
-        else
-        {
-            best = PagePreview.Orient(pixels, decodeWidth, decodeHeight, bestTurns, 0);
-            bestWords = await Task.Run(() => PageOcr.ReadWords(best.Pixels, best.Width, best.Height));
-            bestScore = bestWords.Count;
-        }
-
-        if ((upright is null && bestScore < 10) || best.Pixels is null)
+        if (PageOcr.ReadUprightTurns(pixels, decodeWidth, decodeHeight) is not { } upright)
         {
             return null;
         }
+
+        var bestTurns = upright.QuarterTurns;
+        var best = PagePreview.Orient(pixels, decodeWidth, decodeHeight, bestTurns, 0);
+        var bestWords = await Task.Run(() => PageOcr.ReadWords(best.Pixels, best.Width, best.Height));
 
         var ink = InkMask(best.Pixels, best.Width, best.Height);
         var rules = PageSkew.LongRuleCorrection(ink, best.Width, best.Height);
@@ -272,12 +256,6 @@ public static class PageDeskew
         var text = kept == 0 ? 0d : PageSkew.SuggestCorrection(textInk, width, height);
         var ruled = PageSkew.MeasureRules(ink, width, height);
         return lockFormat ? PageSkew.KeepInFormat(text, ruled) : PageSkew.Merge(text, ruled);
-    }
-
-    public static async Task<double> SuggestAsync(string path)
-    {
-        var orientation = await SuggestOrientationAsync(path);
-        return (orientation.QuarterTurns * 90d) + orientation.SkewDegrees;
     }
 
     private static async Task<(bool[] Ink, int Width, int Height)> ReadInkAsync(string path)

@@ -924,9 +924,19 @@ public partial class ScanViewModel : ObservableObject
                 page.QuarterTurns & 3,
                 page.SkewDegrees.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture),
                 Path.GetFileName(page.JpegPath));
-            var orientation = await PageDeskew.SuggestOrientationAsync(page.JpegPath);
+            var suggestion = await PageDeskew.SuggestOrientationAsync(page.JpegPath);
             if (!ReferenceEquals(SelectedPage, page))
             {
+                return;
+            }
+
+            if (suggestion is not { } orientation)
+            {
+                Status = "Sens du texte incertain : la page reste comme elle est. Les boutons 90° la tournent.";
+                _logger.LogEvt(LogLevel.Information, LogEvents.Straighten, LogCategories.Usage, "incertain",
+                    "Redresser sans effet, sens du texte incertain (quart {Quarter}, inclinaison {Skew}°)",
+                    page.QuarterTurns & 3,
+                    page.SkewDegrees.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture));
                 return;
             }
 
@@ -1075,9 +1085,17 @@ public partial class ScanViewModel : ObservableObject
         {
             _logger.LogEvt(LogLevel.Debug, LogEvents.PageOrient, LogCategories.Document, "debut",
                 "Orientation auto — {File}", Path.GetFileName(page.JpegPath));
-            var orientation = await PageDeskew.SuggestOrientationAsync(page.JpegPath);
+            var suggestion = await PageDeskew.SuggestOrientationAsync(page.JpegPath);
             if (!ReferenceEquals(SelectedPage, page))
             {
+                return;
+            }
+
+            if (suggestion is not { } orientation)
+            {
+                _logger.LogEvt(LogLevel.Debug, LogEvents.PageOrient, LogCategories.Document, "incertain",
+                    "Orientation auto sans effet, sens du texte incertain : page laissée comme scannée");
+                Status = "Sens du texte incertain : page laissée comme scannée. Les boutons 90° la tournent.";
                 return;
             }
 

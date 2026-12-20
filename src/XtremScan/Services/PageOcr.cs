@@ -83,6 +83,7 @@ public static class PageOcr
 
     /// <summary>
     /// Quart de tour pour mettre le texte à l'endroit. C'est le modèle d'orientation déjà livré avec Tesseract, pas un réseau entraîné ici.
+    /// Nul quand il n'est pas sûr : confiance trop basse, ou pas assez de texte sur la page.
     /// </summary>
     public static (int QuarterTurns, float Confidence)? ReadUprightTurns(byte[] pixels, int width, int height)
     {
@@ -103,8 +104,23 @@ public static class PageOcr
             {
                 using var pix = Pix.LoadFromMemory(ToBmp(pixels, width, height));
                 using var page = engine.Process(pix, PageSegMode.OsdOnly);
-                page.DetectBestOrientation(out int degrees, out float confidence);
-                var turns = ((degrees % 360) + 360) % 360 / 90;
+                int degrees;
+                float confidence;
+                try
+                {
+                    page.DetectBestOrientation(out degrees, out confidence);
+                }
+                catch (TesseractException exception)
+                {
+                    // Cas attendu (photo, page blanche, un ou deux mots) : pas d'exception jointe à la ligne.
+                    AppLog.For(nameof(PageOcr)).Evt(LogEvents.OcrOrientation, LogCategories.Ocr, "aucun-sens").Debug(
+                        "Orientation Tesseract : pas assez de texte pour trouver le sens ({ErrorType})",
+                        exception.GetType().Name);
+                    return null;
+                }
+
+                // Tesseract donne la rotation horaire de la page posée : on applique l'inverse.
+                var turns = (4 - (((degrees % 360) + 360) % 360 / 90)) & 3;
                 AppLog.For(nameof(PageOcr)).Evt(LogEvents.OcrOrientation, LogCategories.Ocr, "ok").Debug(
                     "Orientation Tesseract → quart {Turns}, confiance {Confidence}",
                     turns,
@@ -117,14 +133,6 @@ public static class PageOcr
                 return null;
             }
         }
-    }
-
-    public readonly record struct WordScore(IReadOnlyList<PixelWord> Words, double ConfidenceSum);
-
-    public static WordScore ScoreWords(byte[] pixels, int width, int height)
-    {
-        var read = Recognize(pixels, width, height, PageSegMode.Auto);
-        return new WordScore(read.Words, read.ConfidenceSum);
     }
 
     private static (int Turns, OcrPage Page) ReadBest(byte[] pixels, int width, int height)
