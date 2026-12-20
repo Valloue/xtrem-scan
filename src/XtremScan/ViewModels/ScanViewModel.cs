@@ -39,6 +39,8 @@ public partial class ScanViewModel : ObservableObject
     private int _progressEpoch;
     private int _dpiX;
     private int _dpiY;
+    // Voie haute résolution muette, telle qu'affichée dans Warning. Null : tout répond.
+    private ScanOutage? _outage;
 
     // Acquisition, enregistrement du PDF, reconnaissance du texte : une mise à jour ne s'installe pas pendant (D6, Q13).
     private readonly ScanCriticalActivity _critical;
@@ -254,7 +256,10 @@ public partial class ScanViewModel : ObservableObject
         _applyingSource = false;
         OnPropertyChanged(nameof(ScanLabel));
         BindResolution(value, useOpticalDefault: !(_settings.Current.LastDpiX is int stored && stored > 0));
-        Warning = value.Horizontal.Maximum <= 300 && value.Vertical.Maximum <= 300
+        _outage = value.Outage;
+        Warning = value.Outage is { } outage
+            ? outage.Message
+            : value.Horizontal.Maximum <= 300 && value.Vertical.Maximum <= 300
             ? "Ce pilote ne déclare que " + value.Horizontal.Maximum + " dpi. Le pilote de classe Windows bride souvent les multifonctions réseau : installe le pilote du constructeur."
             : null;
     }
@@ -418,6 +423,9 @@ public partial class ScanViewModel : ObservableObject
         }
 
         var formatId = buildingPdf ? ScanFormats.Jpeg : SelectedFormat?.Id;
+        // L'aperçu ne sert qu'à l'écran : résolution basse à lui. Celle choisie pour le scan n'est ni lue ni changée ici.
+        var dpiX = preview ? ScanRouting.PreviewDpi(ActiveHorizontal(SelectedSource)) : _dpiX;
+        var dpiY = preview ? ScanRouting.PreviewDpi(ActiveVertical(SelectedSource)) : _dpiY;
         var mode = preview ? "apercu" : buildingPdf ? "page-pdf" : "scan";
         var clock = System.Diagnostics.Stopwatch.StartNew();
         // Pas de chemin ni de nom de dossier choisi par l'utilisateur : mode, source, dpi et format seulement.
@@ -425,11 +433,12 @@ public partial class ScanViewModel : ObservableObject
             "Acquisition demandée : {Mode}, {Source}, {DpiX}x{DpiY} dpi, format {Format}",
             mode,
             SelectedSource.Kind.ToString(),
-            _dpiX,
-            _dpiY,
+            dpiX,
+            dpiY,
             formatId ?? "pilote");
         // Acquisition jusqu'à l'ajout de la page au PDF ou à l'affichage du résultat : pas de mise à jour pendant.
         using var critical = _critical.Begin("acquisition en cours");
+        ScanResult? result = null;
         try
         {
             IsBusy = true;
@@ -449,28 +458,32 @@ public partial class ScanViewModel : ObservableObject
                 ScanPercent = percent;
                 Status = (preview ? "Aperçu en cours… " : "Scan en cours… ") + percent + " %";
             });
-            var result = await _scanner.ScanAsync(new ScanRequest
+            var stage = new Progress<ScanStage>(step =>
+            {
+                if (epoch == _progressEpoch)
+                {
+                    Status = step == ScanStage.WaitingForScanner
+                        ? "Le scanner se prépare… Après une page, il lui faut une dizaine de secondes."
+                        : (preview ? "Aperçu en cours… " : "Scan en cours… ") + ScanPercent + " %";
+                }
+            });
+            result = await _scanner.ScanAsync(new ScanRequest
             {
                 DeviceId = SelectedDevice.Id,
                 Source = SelectedSource.Kind,
-                DpiX = _dpiX,
-                DpiY = _dpiY,
+                DpiX = dpiX,
+                DpiY = dpiY,
                 ColorMode = SelectedColor?.Value,
                 BitDepth = SelectedDepth?.Value,
                 FormatId = formatId,
                 OutputDirectory = directory,
                 Preview = preview,
                 Progress = progress,
+                Stage = stage,
             });
 
             _progressEpoch++;
-            _logger.LogEvt(LogLevel.Information, LogEvents.Acquire, LogCategories.Usage, "ok",
-                "Acquisition terminée : {Mode}, demandé {DpiX}x{DpiY}, en-tête du fichier {FileDpi} dpi, en {DurationMs} ms",
-                mode,
-                result.RequestedDpiX,
-                result.RequestedDpiY,
-                result.FileDpi,
-                clock.ElapsedMilliseconds);
+            ShowOutage(result.Outage);
             if (buildingPdf)
             {
                 AddPage(result);
@@ -479,14 +492,38 @@ public partial class ScanViewModel : ObservableObject
             else
             {
                 Preview = LoadPreview(result.DisplayPath ?? result.FilePath, 1600);
-                Status = Describe(result, preview);
+                Status = preview
+                    ? "Aperçu à " + dpiX + " × " + dpiY + " dpi, pour l'écran seulement. Le scan se fera à " + _dpiX + " × " + _dpiY + " dpi."
+                    : Describe(result);
             }
+
+            // Après l'ajout au document : « ok » veut dire que la page est vraiment utilisable (récap du 2026-12-19, #176).
+            _logger.LogEvt(LogLevel.Information, LogEvents.Acquire, LogCategories.Usage, "ok",
+                "Acquisition terminée : {Mode}, demandé {DpiX}x{DpiY}, en-tête du fichier {FileDpi} dpi, pilote Windows à la place du port Brother {FellBack}, en {DurationMs} ms",
+                mode,
+                result.RequestedDpiX,
+                result.RequestedDpiY,
+                result.FileDpi,
+                result.Outage is not null,
+                clock.ElapsedMilliseconds);
         }
         catch (Exception exception)
         {
             _progressEpoch++;
-            _logger.LogEvt(LogLevel.Error, exception, LogEvents.Acquire, LogCategories.Usage, "echec",
-                "Acquisition impossible ({Mode}) après {DurationMs} ms", mode, clock.ElapsedMilliseconds);
+            // « scanner-muet » à part : panne de l'appareil, à ne pas confondre avec un défaut de l'app dans le récap.
+            _logger.LogEvt(LogLevel.Error, exception, LogEvents.Acquire, LogCategories.Usage,
+                exception is ScannerSilentException ? "scanner-muet" : "echec",
+                "Acquisition impossible ({Mode}) après {DurationMs} ms, cause {Cause}, fichier reçu {Extension} de {Bytes} octets",
+                mode,
+                clock.ElapsedMilliseconds,
+                (exception as ScannerSilentException)?.Cause ?? "autre",
+                result is null ? "aucun" : Path.GetExtension(result.FilePath),
+                FileLength(result?.FilePath));
+            if (buildingPdf && result is not null)
+            {
+                DeleteUnusedPage(result);
+            }
+
             Error = exception is InvalidOperationException
                 ? exception.Message
                 : "L'acquisition a échoué. Le détail est dans le journal.";
@@ -1148,6 +1185,9 @@ public partial class ScanViewModel : ObservableObject
     {
         var horizontal = ActiveHorizontal(source);
         var vertical = ActiveVertical(source);
+        // Dès ici : la NumberBox ramène sa valeur dans les nouvelles bornes et la renvoie. Ce n'est pas un choix de
+        // l'utilisateur, elle ne doit pas remplacer la résolution qu'il a mémorisée.
+        _suppressDpiSync = true;
         ResolutionChoices = horizontal.Values ?? [];
         UseResolutionList = ResolutionChoices.Count > 0;
         MinimumDpi = horizontal.Minimum;
@@ -1157,7 +1197,6 @@ public partial class ScanViewModel : ObservableObject
 
         var dpiX = useOpticalDefault ? SuggestDpi(horizontal, source.OpticalX) : horizontal.Snap(_dpiX);
         var dpiY = useOpticalDefault ? SuggestDpi(vertical, source.OpticalY) : vertical.Snap(_dpiY);
-        _suppressDpiSync = true;
         SelectedDpi = dpiX;
         _suppressDpiSync = false;
         ApplyPair(source, dpiX, dpiY);
@@ -1212,13 +1251,45 @@ public partial class ScanViewModel : ObservableObject
         return bitmap;
     }
 
-    private static string Describe(ScanResult result, bool preview)
+    /// <summary>Avertissement « voie haute résolution muette » : posé quand Windows a dû remplacer le port, retiré au retour.</summary>
+    private void ShowOutage(ScanOutage? outage)
+    {
+        if (outage is not null)
+        {
+            _outage = outage;
+            Warning = outage.Message;
+        }
+        else if (_outage is { ListKept: true })
+        {
+            _outage = null;
+            Warning = null;
+        }
+    }
+
+    /// <summary>Page reçue mais refusée par le document : son fichier ne reste pas sur le disque, sauf si une page le cite.</summary>
+    private void DeleteUnusedPage(ScanResult result)
+    {
+        foreach (var path in new[] { result.FilePath, result.DisplayPath })
+        {
+            if (path is not null && !Pages.Any(page => string.Equals(page.JpegPath, path, StringComparison.OrdinalIgnoreCase)))
+            {
+                TryDelete(path);
+            }
+        }
+    }
+
+    private static long FileLength(string? path)
+    {
+        var file = path is null ? null : new FileInfo(path);
+        return file is { Exists: true } ? file.Length : 0;
+    }
+
+    private static string Describe(ScanResult result)
     {
         var header = result.FileDpi is int dpi
             ? "En-tête du fichier : " + dpi + " dpi."
             : "L'en-tête du fichier ne répète pas le dpi (demandé " + result.RequestedDpiX + " × " + result.RequestedDpiY + ").";
-        var title = preview ? "Aperçu enregistré." : "Scan enregistré.";
-        return title + " " + header + " " + result.FilePath;
+        return "Scan enregistré. " + header + " " + result.FilePath;
     }
 
     private void LoadDraft()

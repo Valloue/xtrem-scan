@@ -32,15 +32,21 @@ public sealed class WiaScannerService : IScannerService, IDisposable
     private const int FeederFlag = 0x0001;
     private const int DuplexFlag = 0x0004;
 
+    /// <summary>
+    /// Qualité du JPEG fabriqué quand le pilote n'en livre pas (accord de l'utilisateur du 2026-12-20, D-SCAN-FORMAT).
+    /// La résolution et la taille en pixels ne changent pas.
+    /// </summary>
+    internal const int JpegQuality = 95;
+
     private const int RangeSubType = 1;
     private const int ListSubType = 2;
 
     private static readonly (string Id, string Label, string Extension)[] KnownFormats =
     [
-        ("{B96B3CAF-0728-11D3-9D7B-0000F81EF32E}", "PNG", ".png"),
-        ("{B96B3CB1-0728-11D3-9D7B-0000F81EF32E}", "TIFF", ".tif"),
+        (ScanFormats.WiaPng, "PNG", ".png"),
+        (ScanFormats.WiaTiff, "TIFF", ".tif"),
         ("{B96B3CAB-0728-11D3-9D7B-0000F81EF32E}", "BMP", ".bmp"),
-        ("{B96B3CAE-0728-11D3-9D7B-0000F81EF32E}", "JPEG", ".jpg"),
+        (ScanFormats.WiaJpeg, "JPEG", ".jpg"),
         ("{B96B3CB0-0728-11D3-9D7B-0000F81EF32E}", "GIF", ".gif"),
     ];
 
@@ -213,16 +219,20 @@ public sealed class WiaScannerService : IScannerService, IDisposable
         TrySetToMaximum(properties, IpsXExtent);
         TrySetToMaximum(properties, IpsYExtent);
 
+        // Format livré par le pilote, puis format du fichier : ils diffèrent quand le pilote n'a pas le format demandé
+        // (le pilote de classe Microsoft ne livre que du BMP). La conversion se fait alors avant d'écrire le fichier.
         ScanFormat format = ResolveFormat(properties, request.FormatId);
+        ScanFormat target = TargetFormat(format, request.FormatId);
         Directory.CreateDirectory(request.OutputDirectory);
-        var path = Path.Combine(request.OutputDirectory, ScanFileNames.Build(request.Preview, format.Extension));
+        var path = Path.Combine(request.OutputDirectory, ScanFileNames.Build(request.Preview, target.Extension));
 
         _logger.LogEvt(LogLevel.Debug, LogEvents.WiaTransfer, LogCategories.Scan, "debut",
-            "Acquisition WIA {Mode} {DpiX}x{DpiY} vers {Extension}",
+            "Acquisition WIA {Mode} {DpiX}x{DpiY}, pilote en {Extension}, fichier en {TargetExtension}",
             request.Preview ? "aperçu" : "scan",
             request.DpiX,
             request.DpiY,
-            format.Extension);
+            format.Extension,
+            target.Extension);
 
         request.Progress?.Report(12);
         dynamic image;
@@ -239,7 +249,28 @@ public sealed class WiaScannerService : IScannerService, IDisposable
             throw new InvalidOperationException("Le pilote a refusé l'acquisition à cette résolution.", exception);
         }
 
-        image.SaveFile(path);
+        if (target.Id != format.Id)
+        {
+            object original = image;
+            image = ConvertImage(original, target.Id);
+            ReleaseCom(original);
+        }
+
+        try
+        {
+            image.SaveFile(path);
+        }
+        catch
+        {
+            DeletePartial(path);
+            throw;
+        }
+        finally
+        {
+            // Une page haute résolution pèse des centaines de Mo en mémoire native : rendue tout de suite.
+            ReleaseCom((object)image);
+        }
+
         request.Progress?.Report(100);
         var fileDpi = ImageHeaderDpi.TryRead(path);
         _logger.LogEvt(LogLevel.Debug, LogEvents.AcquireFile, LogCategories.Scan, "ok",
@@ -256,6 +287,70 @@ public sealed class WiaScannerService : IScannerService, IDisposable
         {
             ReleaseCom((object?)item);
             ReleaseCom((object?)device);
+        }
+    }
+
+    /// <summary>
+    /// Format du fichier à écrire : celui demandé si c'est un format d'image connu, sinon celui que le pilote livre
+    /// (aucun format demandé, ou identifiant propre à un pilote).
+    /// </summary>
+    internal static ScanFormat TargetFormat(ScanFormat delivered, string? requestedId)
+    {
+        var wanted = ScanFormats.ToWia(requestedId);
+        if (wanted is null || string.Equals(delivered.Id, wanted, StringComparison.OrdinalIgnoreCase))
+        {
+            return delivered;
+        }
+
+        foreach (var known in KnownFormats)
+        {
+            if (string.Equals(known.Id, wanted, StringComparison.OrdinalIgnoreCase))
+            {
+                return ToFormat(known);
+            }
+        }
+
+        return delivered;
+    }
+
+    /// <summary>
+    /// Convertit une image WIA (<c>WIA.ImageFile</c>) avec le filtre « Convert » de Windows. Taille en pixels et dpi gardés.
+    /// </summary>
+    internal static object ConvertImage(object image, string formatId)
+    {
+        var type = Type.GetTypeFromProgID("WIA.ImageProcess")
+            ?? throw new InvalidOperationException("Windows ne peut pas convertir l'image du scanner sur ce PC.");
+        dynamic process = Activator.CreateInstance(type)
+            ?? throw new InvalidOperationException("Windows ne peut pas convertir l'image du scanner sur ce PC.");
+        try
+        {
+            process.Filters.Add(process.FilterInfos["Convert"].FilterID);
+            dynamic settings = process.Filters[1].Properties;
+            settings["FormatID"].Value = formatId;
+            if (formatId == ScanFormats.WiaJpeg)
+            {
+                settings["Quality"].Value = JpegQuality;
+            }
+
+            return process.Apply((dynamic)image);
+        }
+        finally
+        {
+            ReleaseCom((object)process);
+        }
+    }
+
+    private static void DeletePartial(string path)
+    {
+        try
+        {
+            File.Delete(path);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            // Méthode statique : journal du module par AppLog, sans chemin. Le fichier reste ; l'échec d'origine est rendu.
+            AppLog.For(nameof(WiaScannerService)).Evt(LogEvents.AcquireFile, LogCategories.Scan, "fichier-garde")
+                .Warning(exception, "Fichier partiel impossible à supprimer");
         }
     }
 
@@ -477,7 +572,8 @@ public sealed class WiaScannerService : IScannerService, IDisposable
     private static ScanFormat ResolveFormat(object properties, string? requestedId)
     {
         var formats = ReadFormats(properties);
-        var match = formats.FirstOrDefault(item => string.Equals(item.Id, requestedId, StringComparison.OrdinalIgnoreCase));
+        var wanted = ScanFormats.ToWia(requestedId);
+        var match = formats.FirstOrDefault(item => string.Equals(item.Id, wanted, StringComparison.OrdinalIgnoreCase));
         return match ?? formats[0];
     }
 

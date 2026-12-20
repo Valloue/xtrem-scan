@@ -148,6 +148,7 @@ public partial class App : Application
         services.AddSingleton<WiaScannerService>();
         services.AddSingleton<BrotherScanClient>();
         services.AddSingleton<ScannerAddressResolver>();
+        services.AddSingleton<ScannerMemory>();
         services.AddSingleton<IScannerService, ScannerService>();
         // Brouillon d'un geste encore en attente écrit à la fermeture : ScanViewModel s'inscrit dans DraftFlush.
         // Enregistré par son type (pas de fabrique) : ValidateOnBuild contrôle ses dépendances.

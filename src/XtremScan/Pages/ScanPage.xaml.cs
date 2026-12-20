@@ -66,9 +66,14 @@ public sealed partial class ScanPage : Page
         InitializeComponent();
         Log.Evt(LogEvents.Navigate, LogCategories.Ui, "init").Debug("ScanPage initialisée");
         Unloaded += (_, _) => CloseOpenGestures();
+        // Retour depuis Réglages ou À propos : la page est neuve, aucune notification ne vient. Au chargement, la liste est
+        // remplie et peut recevoir la résolution en cours (T-SCAN-RESOLUTION-NAV).
+        Loaded += (_, _) => ShowResolution(ViewModel.SelectedDpi);
         ViewModel.PropertyChanged += (_, args) =>
         {
-            if (args.PropertyName is nameof(ScanViewModel.SelectedDpi) or nameof(ScanViewModel.ResolutionChoices))
+            // DpiBox est notifié en dernier : la liste vient d'être remplacée et a perdu sa sélection, on la remet.
+            if (args.PropertyName is nameof(ScanViewModel.SelectedDpi) or nameof(ScanViewModel.ResolutionChoices)
+                or nameof(ScanViewModel.DpiBox))
             {
                 ShowResolution(ViewModel.SelectedDpi);
             }

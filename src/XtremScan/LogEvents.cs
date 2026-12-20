@@ -43,6 +43,7 @@ internal static class LogEvents
     public const string BrotherBusy = "SCAN-BRO-002";     // scanner Brother occupé, reprise
     public const string BrotherBanner = "SCAN-BRO-003";   // bannière du port Brother (nombre d'octets seulement)
     public const string BrotherScan = "SCAN-BRO-004";     // acquisition par le protocole Brother
+    public const string ScannerMemory = "SCAN-BRO-005";   // résolutions du port Brother mémorisées (state\scanners.json)
     public const string Acquire = "SCAN-ACQ-001";         // aperçu ou scan demandé
     public const string WiaTransfer = "SCAN-ACQ-002";     // transfert WIA
     public const string AcquireFile = "SCAN-ACQ-003";     // fichier écrit, dpi relu dans l'en-tête

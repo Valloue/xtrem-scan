@@ -28,6 +28,9 @@ public static class AppPaths
     /// <summary>Réglages persistés.</summary>
     public static string SettingsFile => Path.Combine(Root, "settings.json");
 
+    /// <summary>État gardé entre deux lancements (résolutions déjà annoncées par un scanner, propre à l'app).</summary>
+    public static string State => Path.Combine(Root, "state");
+
     /// <summary>Aperçus basse résolution et copies d'affichage des scans (propre à l'app).</summary>
     public static string Preview => Path.Combine(Root, "preview");
 

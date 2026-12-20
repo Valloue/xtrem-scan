@@ -28,8 +28,6 @@ public sealed class BrotherLease
 /// </summary>
 public sealed class BrotherProfile
 {
-    public required string Host { get; init; }
-
     public required int MinX { get; init; }
 
     public required int MaxX { get; init; }
@@ -42,10 +40,11 @@ public sealed class BrotherProfile
 
     public required int GrayMaxY { get; init; }
 
-    public ScanSourceCapabilities ToSource()
+    public ScanSourceCapabilities ToSource(ScanOutage? outage = null)
     {
         return new ScanSourceCapabilities
         {
+            Outage = outage,
             Kind = ScanSourceKind.Flatbed,
             Label = "Vitre",
             Horizontal = Axis(MinX, MaxX),
