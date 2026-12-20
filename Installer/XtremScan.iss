@@ -9,7 +9,7 @@
 ; d'ou l'entree [Run] "skipifnotsilent runasoriginaluser" relance l'app non elevee, sous le compte de l'utilisateur.
 
 #ifndef MyAppVersion
-#define MyAppVersion "0.12.1"
+#define MyAppVersion "0.12.2"
 #endif
 
 #define MyAppName "Xtrem Scan"

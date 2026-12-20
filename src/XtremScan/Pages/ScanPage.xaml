@@ -193,22 +193,25 @@
                                      souris : un glisser sur la feuille déplace l'image, les barres et la molette font défiler.
                                      Un doigt sur la marge reste au ScrollViewer : la colonne défile, l'image ne bouge pas
                                      (tests n° 13, N-1 ; c'est pourquoi le mode n'est pas sur PageHost). -->
+                                <!-- Marge déduite de la taille de la feuille par LayoutView : l'A4 reste visible en entier. -->
                                 <Viewbox
                                     x:Name="PageBox"
-                                    Margin="0,40,0,8"
+                                    Margin="8"
                                     HorizontalAlignment="Center"
                                     VerticalAlignment="Center"
                                     ManipulationMode="TranslateX,TranslateY"
                                     Stretch="Uniform">
                                     <Grid x:Name="Sheet">
                                 <Rectangle Fill="White" />
-                                <Grid x:Name="SpinMove" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                <!-- Canvas, pas Grid : une image plus grande que la feuille (vitre de 214 mm, paysage) y garde
+                                     sa taille et reste centrée par PlaceSpin. Une Grid la calait en haut à gauche et la coupait. -->
+                                <Canvas x:Name="SpinMove">
                                     <Grid
                                         x:Name="SpinHost"
                                         RenderTransformOrigin="0.5,0.5">
                                         <Image x:Name="PageImage" Stretch="Fill" />
                                     </Grid>
-                                </Grid>
+                                </Canvas>
                                 <Grid x:Name="ZoomHost" IsHitTestVisible="False" Visibility="Collapsed">
                                     <Rectangle Fill="White" />
                                     <Grid x:Name="ZoomMove">

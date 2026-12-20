@@ -57,6 +57,8 @@ public sealed partial class ScanPage : Page
     private int _zoomSteps;
     private DocumentPage? _dragPage;
     private int _dragFrom = -1;
+    // Dernier état journalisé des surlignages : une ligne quand il change, jamais une par cran de zoom ou d'angle.
+    private (DocumentPage Page, bool Changes, bool Full, int Words)? _loggedWords;
 
     private static readonly ILogger Log = AppLog.For(nameof(ScanPage));
 
@@ -352,8 +354,11 @@ public sealed partial class ScanPage : Page
         var contentHeight = viewportHeight * _viewZoom;
         PageHost.Width = Math.Max(viewportWidth, contentWidth);
         PageHost.Height = Math.Max(viewportHeight, contentHeight);
-        PageBox.Width = contentWidth;
-        PageBox.Height = contentHeight;
+        // La marge est prise sur la feuille : sans cela WinUI coupe ce qui dépasse de la case. L'aperçu ne montrait que 93 %
+        // de la hauteur de l'A4, et il fallait réduire l'image à 93 % pour la voir entière (0.12.2).
+        var margin = PageBox.Margin;
+        PageBox.Width = Math.Max(1, contentWidth - margin.Left - margin.Right);
+        PageBox.Height = Math.Max(1, contentHeight - margin.Top - margin.Bottom);
         if (keepCenter && _viewZoom > 1 && (_viewCenterX is not null || _viewCenterY is not null))
         {
             // Après la mise en page : tant que l'étendue n'a pas suivi, ChangeView ramène le décalage dans l'ancienne limite
@@ -689,6 +694,9 @@ public sealed partial class ScanPage : Page
     {
         SpinHost.Width = rawWidth;
         SpinHost.Height = rawHeight;
+        // Au centre de la feuille, comme dans le PDF (PdfPagePlacement.ContentBounds), même si l'image dépasse.
+        Canvas.SetLeft(SpinHost, (sheetWidth - rawWidth) / 2);
+        Canvas.SetTop(SpinHost, (sheetHeight - rawHeight) / 2);
         PageImage.Width = rawWidth;
         PageImage.Height = rawHeight;
         SpinHost.RenderTransformOrigin = new Point(0.5, 0.5);
@@ -923,17 +931,27 @@ public sealed partial class ScanPage : Page
         WordCanvas.Children.Clear();
         WordCanvas.RenderTransform = null;
         var changes = page.Frame.ChangesPixels(page.FrameTurns, page.Zoom);
+        var state = (page, changes, page.IsFullFrame, page.Words.Count);
+        var stateChanged = _loggedWords != state;
+        _loggedWords = state;
         if (changes || !page.IsFullFrame || page.Words.Count == 0)
         {
-            Log.Evt(LogEvents.PageDisplay, LogCategories.Ui, "surlignage-masque").Debug(
-                "Surlignages masqués : modifié {Changes}, plein {Full}, mots {Words}",
-                changes,
-                page.IsFullFrame,
-                page.Words.Count);
+            if (stateChanged)
+            {
+                Log.Evt(LogEvents.PageDisplay, LogCategories.Ui, "surlignage-masque").Debug(
+                    "Surlignages masqués : modifié {Changes}, plein {Full}, mots {Words}",
+                    changes,
+                    page.IsFullFrame,
+                    page.Words.Count);
+            }
+
             return;
         }
 
-        Log.Evt(LogEvents.PageDisplay, LogCategories.Ui, "surlignage").Debug("Surlignages : {Count} mot(s) dessinés", page.Words.Count);
+        if (stateChanged)
+        {
+            Log.Evt(LogEvents.PageDisplay, LogCategories.Ui, "surlignage").Debug("Surlignages : {Count} mot(s) dessinés", page.Words.Count);
+        }
 
         var sheet = IsoA4.SheetPixels((page.QuarterTurns & 1) == 1, PagePreview.MaxEdge);
         var image = IsoA4.ImageDisplay(page.PixelWidth, page.PixelHeight, page.DpiX, page.DpiY, PagePreview.MaxEdge);
